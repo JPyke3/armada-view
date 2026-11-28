@@ -4,7 +4,7 @@
 //! drives the iced window. The feature commands are the same ones the
 //! verification skill runs.
 
-use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE};
+use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -218,7 +218,14 @@ fn launch(fixture: &str) -> Result<(), String> {
     let display = format!(":{display_num}");
     let xvfb_log = fs::File::create(runtime.join("xvfb.log")).map_err(|err| err.to_string())?;
     let xvfb = Command::new("Xvfb")
-        .args([&display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+        .args([
+            &display,
+            "-screen",
+            "0",
+            &format!("{THOR_BOTTOM_WIDTH}x{THOR_BOTTOM_HEIGHT}x24"),
+            "-nolisten",
+            "tcp",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             xvfb_log.try_clone().map_err(|err| err.to_string())?,
@@ -415,17 +422,63 @@ fn wait_for_hero(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), S
     let mut last = String::from("no capture");
     while start.elapsed() < Duration::from_secs(4) {
         capture(stamp, evidence, "selected", title)?;
-        let orange = png_pixel(&png, 80, 40)?;
-        let blue = png_pixel(&png, 480, 270)?;
-        if near(orange, [0xe8, 0x5d, 0x04]) && near(blue, [0x1a, 0x6b, 0xc4]) {
+        let sky = png_pixel(&png, 620, 70)?;
+        let moon = png_pixel(&png, 620, 261)?;
+        if near(sky, SKY) && near(moon, MOON) {
             return Ok(());
         }
-        last = format!("orange {orange:?} blue {blue:?}");
+        last = format!("sky {sky:?} moon {moon:?}");
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
-        "selected screenshot did not show the hero ({last})"
+        "selected screenshot did not show the hero sky and moon ({last})"
     ))
+}
+
+const SKY: [u8; 3] = [0x21, 0x30, 0x4c];
+const MOON: [u8; 3] = [0xf7, 0xf3, 0xea];
+const FIELD: [u8; 3] = [0x0e, 0x14, 0x1b];
+
+fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join("missing.png");
+    let selected = evidence.join("selected.png");
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(4) {
+        capture(stamp, evidence, "missing", title)?;
+        let corner = png_pixel(&png, 40, 40)?;
+        let moon = png_pixel(&png, 620, 261)?;
+        let same = selected.exists() && same_bytes(&png, &selected)?;
+        if near(corner, FIELD) && !near(moon, MOON) && !same {
+            return Ok(());
+        }
+        last = format!("corner {corner:?} moon {moon:?} same_as_selected {same}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "missing-art screenshot still showed the hero ({last})"
+    ))
+}
+
+fn assert_distinct(paths: &[PathBuf]) -> Result<(), String> {
+    for (index, left) in paths.iter().enumerate() {
+        for right in paths.iter().skip(index + 1) {
+            if same_bytes(left, right)? {
+                return Err(format!(
+                    "{} and {} are the same capture",
+                    left.display(),
+                    right.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn same_bytes(left: &Path, right: &Path) -> Result<bool, String> {
+    let left = fs::read(left).map_err(|err| format!("{}: {err}", left.display()))?;
+    let right = fs::read(right).map_err(|err| format!("{}: {err}", right.display()))?;
+    Ok(left == right)
 }
 
 fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
@@ -478,7 +531,7 @@ fn proof() -> Result<(), String> {
                 "-framerate",
                 "10",
                 "-video_size",
-                "1280x800",
+                &format!("{THOR_BOTTOM_WIDTH}x{THOR_BOTTOM_HEIGHT}"),
                 "-i",
                 &stamp.display,
                 "-pix_fmt",
@@ -503,7 +556,7 @@ fn proof() -> Result<(), String> {
         thread::sleep(Duration::from_millis(900));
         write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
         let missing = expect_title(&stamp.display, "Armada View - 730 no art")?;
-        capture(&stamp, &evidence, "missing", &missing)?;
+        wait_for_missing(&stamp, &evidence, &missing)?;
         thread::sleep(Duration::from_millis(900));
         let _ = Command::new("kill")
             .args(["-INT", &ffmpeg.id().to_string()])
@@ -521,6 +574,11 @@ fn proof() -> Result<(), String> {
             &evidence.join("missing.png"),
             &artifacts.join("missing-art.png"),
         )?;
+        assert_distinct(&[
+            evidence.join("no-game.png"),
+            evidence.join("selected.png"),
+            evidence.join("missing.png"),
+        ])?;
         let meta = fs::metadata(&video).map_err(|err| err.to_string())?;
         if meta.len() < 1024 {
             return Err(format!("video is only {} bytes", meta.len()));
@@ -545,7 +603,7 @@ fn copy_proof(from: &Path, to: &Path) -> Result<(), String> {
 fn drive_artwork_missing(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
     let title = expect_title(&stamp.display, "Armada View - 730 no art")?;
-    capture(stamp, evidence, "missing", &title)?;
+    wait_for_missing(stamp, evidence, &title)?;
     println!("artwork-missing ok");
     Ok(())
 }

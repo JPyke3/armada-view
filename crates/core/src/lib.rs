@@ -28,3 +28,11 @@ pub const BOTTOM_ENV_FILE: &str = "armada-bottom-env";
 
 /// Proposed snapshot Armada does not write yet. Absent means power is unreported.
 pub const FEED_FILE: &str = "armada-view-feed";
+
+/// Oriented Thor bottom screen.
+///
+/// `ch13726a,thor` scans 1080×1240. The device tree rotates that panel 90°
+/// and the bottom touchscreen swaps its 1080×1240 axes, so the surface the
+/// client fills is 1240×1080.
+pub const THOR_BOTTOM_WIDTH: f32 = 1240.0;
+pub const THOR_BOTTOM_HEIGHT: f32 = 1080.0;

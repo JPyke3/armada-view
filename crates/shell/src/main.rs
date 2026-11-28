@@ -8,11 +8,14 @@
 use armada_view_core::{
     artwork_screen, observe, parse_manifest_name, parse_running_app, parse_selection, visible,
     AppId, ArtPresence, ArtworkScreen, GameName, Host, Selection, VisiblePhase, BOTTOM_ENV_FILE,
-    FEED_FILE,
+    FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH,
 };
 use iced::alignment::{Horizontal, Vertical};
+use iced::gradient::{Gradient, Linear};
 use iced::widget::{column, container, image, stack, text};
-use iced::{Background, Color, ContentFit, Element, Fill, Subscription, Task, Theme};
+use iced::{
+    Background, Color, ContentFit, Element, Fill, Point, Radians, Subscription, Task, Theme,
+};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -21,8 +24,9 @@ use std::time::Duration;
 fn main() -> iced::Result {
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
-        .window_size(iced::Size::new(960.0, 540.0))
-        .centered()
+        .window_size(iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT))
+        .position(iced::window::Position::Specific(Point::ORIGIN))
+        .decorations(false)
         .resizable(false)
         .subscription(Shell::subscription)
         .run_with(Shell::boot)
@@ -167,15 +171,13 @@ fn hero<'a>(path: &'a Path, label: String) -> Element<'a, Message> {
         .content_fit(ContentFit::Cover)
         .width(Fill)
         .height(Fill);
-    let bar = container(text(label).size(40).color(Color::WHITE))
-        .padding([18, 28])
-        .width(Fill)
-        .style(field_style);
-    let caption = container(bar)
+    let caption = container(text(label).size(64).color(Color::WHITE))
         .width(Fill)
         .height(Fill)
+        .padding([56, 48])
         .align_y(Vertical::Bottom)
-        .style(clear_style);
+        .align_x(Horizontal::Left)
+        .style(scrim_style);
     stack![picture, caption].width(Fill).height(Fill).into()
 }
 
@@ -201,8 +203,16 @@ fn field_style(_theme: &Theme) -> container::Style {
     }
 }
 
-fn clear_style(_theme: &Theme) -> container::Style {
-    container::Style::default()
+fn scrim_style(_theme: &Theme) -> container::Style {
+    let transparent = Color { a: 0.0, ..field() };
+    let scrim = Linear::new(Radians::PI)
+        .add_stop(0.0, transparent)
+        .add_stop(0.52, transparent)
+        .add_stop(1.0, Color { a: 0.94, ..field() });
+    container::Style {
+        background: Some(Background::Gradient(Gradient::Linear(scrim))),
+        ..container::Style::default()
+    }
 }
 
 fn load_host(paths: &Paths) -> Result<Host, String> {
