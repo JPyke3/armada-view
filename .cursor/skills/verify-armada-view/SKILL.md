@@ -17,9 +17,9 @@ Build once, then start an isolated instance:
 cargo xtask launch --fixture waiting
 ```
 
-Fixtures are `waiting`, `presenting`, `absent`, `dark`, `suspended`, `artwork-selected`, and `artwork-missing`. `launch` writes a device profile in the same `printf %q` form as `/usr/libexec/armada/device-env`, and writes `armada-bottom-env` when the fixture has a bottom compositor. It starts Xvfb, starts `armada-view` on that display, and waits until the title contains the fixture's phase.
+Fixtures are `waiting`, `presenting`, `absent`, `dark`, `suspended`, `artwork-selected`, `artwork-missing`, and `ambient-mode`. `launch` writes a device profile in the same `printf %q` form as `/usr/libexec/armada/device-env`, and writes `armada-bottom-env` when the fixture has a bottom compositor. It starts Xvfb, starts `armada-view` on that display, and waits until the title contains the fixture's phase.
 
-Every Xvfb launch sets `ARMADA_VIEW_STEAM_ROOT` to `steam` under the runtime directory. `artwork-selected` and `artwork-missing` also set `ARMADA_VIEW_SELECTION` to `selection` under that directory. The selection file is absent until a drive writes it, so those fixtures become ready on `Armada View - No game`. `presenting` uses that same title. `waiting` stays `Waiting for bottom screen`.
+Every Xvfb launch sets `ARMADA_VIEW_STEAM_ROOT` to `steam` under the runtime directory. `artwork-selected`, `artwork-missing`, and `ambient-mode` also set `ARMADA_VIEW_SELECTION` to `selection` under that directory. The selection file is absent until a drive writes it, so those fixtures become ready on `Armada View - No game`. `presenting` uses that same title. `waiting` stays `Waiting for bottom screen`.
 
 Ready means the title is already the fixture phase. A process that exists with the title `Armada View - Starting` is not ready.
 
@@ -54,11 +54,12 @@ cargo xtask drive shell-phase
 cargo xtask drive shell-power
 cargo xtask drive artwork-selected
 cargo xtask drive artwork-missing
+cargo xtask drive ambient-mode
 ```
 
 `drive` reads the feature file, acts on the running window, and writes evidence under `target/verify-evidence/<feature>/`. A drive without a launch is a failure.
 
-`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. `cargo xtask verify --all` runs `shell-phase`, `shell-power`, `artwork-selected`, and `artwork-missing`. `cargo xtask ci` runs fmt, clippy `-D warnings`, tests, `host-check`, and those four features.
+`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. `cargo xtask verify --all` runs all five features. `cargo xtask ci` runs fmt, clippy `-D warnings`, tests, `host-check`, and the same five features.
 
 ## Evidence
 

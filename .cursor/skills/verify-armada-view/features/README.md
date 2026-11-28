@@ -44,3 +44,4 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Power feed](./shell-power.md) covers suspend and resume of the session feed.
 - [Selected artwork](./artwork-selected.md) covers the hero and name for the selected game.
 - [Missing artwork](./artwork-missing.md) covers a selected game whose hero file is absent.
+- [Ambient mode](./ambient-mode.md) covers the idle timeout, the dimmed logo, and wake on input.

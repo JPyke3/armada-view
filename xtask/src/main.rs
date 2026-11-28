@@ -4,6 +4,8 @@
 //! drives the iced window. The feature commands are the same ones the
 //! verification skill runs.
 
+mod ambient;
+
 use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -43,12 +45,12 @@ fn print_usage() {
         "\
 cargo xtask ci
 cargo xtask host-check
-cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended|artwork-selected|artwork-missing>
+cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask launch --hardware
 cargo xtask doctor
-cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing>
+cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask cleanup
-cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing>
+cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask verify --all
 cargo xtask proof"
     );
@@ -66,11 +68,7 @@ fn ci() -> Result<(), String> {
     ])?;
     cargo(&["test", "--workspace"])?;
     host_check()?;
-    verify("shell-phase")?;
-    verify("shell-power")?;
-    verify("artwork-selected")?;
-    verify("artwork-missing")?;
-    Ok(())
+    verify_all()
 }
 
 fn host_check() -> Result<(), String> {
@@ -162,13 +160,7 @@ fn drive_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
 
 fn verify_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
     match args.next().as_deref() {
-        Some("--all") => {
-            verify("shell-phase")?;
-            verify("shell-power")?;
-            verify("artwork-selected")?;
-            verify("artwork-missing")?;
-            Ok(())
-        }
+        Some("--all") => verify_all(),
         Some("--feature") => {
             let feature = args.next().ok_or("verify --feature needs a feature id")?;
             verify(&feature)
@@ -176,6 +168,19 @@ fn verify_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
         Some(other) => Err(format!("verify does not understand {other}")),
         None => Err("verify needs --feature <id> or --all".to_string()),
     }
+}
+
+fn verify_all() -> Result<(), String> {
+    for feature in [
+        "shell-phase",
+        "shell-power",
+        "artwork-selected",
+        "artwork-missing",
+        "ambient-mode",
+    ] {
+        verify(feature)?;
+    }
+    Ok(())
 }
 
 fn verify(feature: &str) -> Result<(), String> {
@@ -252,13 +257,23 @@ fn launch(fixture: &str) -> Result<(), String> {
         .env("WINIT_UNIX_BACKEND", "x11")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("ARMADA_VIEW_SELECTION")
+        .env_remove("ARMADA_VIEW_AMBIENT_SECONDS")
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             shell_log.try_clone().map_err(|err| err.to_string())?,
         ))
         .stderr(Stdio::from(shell_log));
-    if matches!(fixture, "artwork-selected" | "artwork-missing") {
+    if matches!(
+        fixture,
+        "artwork-selected" | "artwork-missing" | "ambient-mode"
+    ) {
         command.env("ARMADA_VIEW_SELECTION", runtime.join("selection"));
+    }
+    if fixture == "ambient-mode" {
+        command.env(
+            "ARMADA_VIEW_AMBIENT_SECONDS",
+            ambient::TIMEOUT.as_secs().to_string(),
+        );
     }
     let child = command
         .spawn()
@@ -348,6 +363,7 @@ fn drive(feature: &str) -> Result<(), String> {
         "shell-power" => drive_power(&stamp, &evidence),
         "artwork-selected" => drive_artwork_selected(&stamp, &evidence),
         "artwork-missing" => drive_artwork_missing(&stamp, &evidence),
+        "ambient-mode" => ambient::drive(&stamp, &evidence),
         other => Err(format!("unknown feature {other}")),
     }
 }
@@ -802,7 +818,7 @@ fn xdotool(display: &str, args: &[&str]) -> Result<String, String> {
 
 fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
     let device = match fixture {
-        "waiting" | "presenting" | "dark" | "suspended" | "artwork-selected"
+        "waiting" | "presenting" | "dark" | "suspended" | "artwork-selected" | "ambient-mode"
         | "artwork-missing" => thor_device(),
         "absent" => odin_device(),
         other => return Err(format!("unknown fixture {other}")),
@@ -810,7 +826,12 @@ fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
     write_atomic(&runtime.join("device-env"), &device)?;
     if matches!(
         fixture,
-        "presenting" | "dark" | "suspended" | "artwork-selected" | "artwork-missing"
+        "presenting"
+            | "dark"
+            | "suspended"
+            | "artwork-selected"
+            | "artwork-missing"
+            | "ambient-mode"
     ) {
         write_atomic(&runtime.join(BOTTOM_ENV_FILE), &bottom_env())?;
     }
@@ -829,6 +850,7 @@ fn fixture_for(feature: &str) -> Result<&'static str, String> {
         "shell-power" => "presenting",
         "artwork-selected" => "artwork-selected",
         "artwork-missing" => "artwork-missing",
+        "ambient-mode" => "ambient-mode",
         other => return Err(format!("unknown feature {other}")),
     })
 }
@@ -836,7 +858,7 @@ fn fixture_for(feature: &str) -> Result<&'static str, String> {
 fn fixture_label(fixture: &str) -> Result<&'static str, String> {
     Ok(match fixture {
         "waiting" => "Waiting for bottom screen",
-        "presenting" | "artwork-selected" | "artwork-missing" => "No game",
+        "presenting" | "artwork-selected" | "artwork-missing" | "ambient-mode" => "No game",
         "absent" => "No second screen",
         "dark" => "Bottom screen off",
         "suspended" => "Suspended",

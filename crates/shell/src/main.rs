@@ -5,25 +5,33 @@
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
 //! While the host is presenting, the window shows the selected game's library hero.
 
+mod idle;
+mod logo;
+
 use armada_view_core::{
     artwork_screen, observe, parse_manifest_name, parse_running_app, parse_selection, visible,
     AppId, ArtPresence, ArtworkScreen, GameName, Host, Selection, VisiblePhase, BOTTOM_ENV_FILE,
     FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH,
 };
 use iced::alignment::{Horizontal, Vertical};
+use iced::application::{Appearance, DefaultStyle};
 use iced::gradient::{Gradient, Linear};
-use iced::widget::{column, container, image, stack, text};
+use iced::widget::{column, container, image, stack, text, Space};
 use iced::{
-    Background, Color, ContentFit, Element, Fill, Point, Radians, Subscription, Task, Theme,
+    event, keyboard, mouse, touch, Background, Color, ContentFit, Element, Event, Fill, Point,
+    Radians, Subscription, Task, Theme,
 };
+use idle::Idle;
+use logo::LogoCache;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
+        .style(Shell::style)
         .window_size(iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT))
         .position(iced::window::Position::Specific(Point::ORIGIN))
         .decorations(false)
@@ -36,6 +44,8 @@ struct Shell {
     host: Host,
     artwork: ArtworkScreen,
     hero: Option<PathBuf>,
+    logo: LogoCache,
+    idle: Idle,
     paths: Paths,
     last_error: Option<String>,
 }
@@ -55,6 +65,7 @@ enum DeviceEnv {
 struct LibraryFrame {
     screen: ArtworkScreen,
     hero: Option<PathBuf>,
+    logo: Option<(PathBuf, fs::Metadata)>,
 }
 
 impl Shell {
@@ -63,6 +74,8 @@ impl Shell {
             host: Host::Unknown,
             artwork: ArtworkScreen::NoGame,
             hero: None,
+            logo: LogoCache::default(),
+            idle: Idle::from_env(),
             paths: Paths::from_env(),
             last_error: None,
         };
@@ -73,7 +86,11 @@ impl Shell {
     fn title(state: &Self) -> String {
         let phase = visible(&state.host);
         if phase == VisiblePhase::Presenting {
-            format!("Armada View - {}", state.artwork.title_suffix())
+            let mut title = format!("Armada View - {}", state.artwork.title_suffix());
+            if state.idle.is_ambient() {
+                title.push_str(" (ambient)");
+            }
+            title
         } else {
             format!("Armada View - {}", phase.label())
         }
@@ -82,7 +99,16 @@ impl Shell {
     fn update(state: &mut Self, message: Message) {
         match message {
             Message::Poll => state.refresh(),
+            Message::Activity => state.idle.interact(Instant::now()),
         }
+    }
+
+    fn style(state: &Self, theme: &Theme) -> Appearance {
+        let mut style = theme.default_style();
+        if visible(&state.host) == VisiblePhase::Presenting && state.idle.is_ambient() {
+            style.background_color = Color::BLACK;
+        }
+        style
     }
 
     fn view(state: &Self) -> Element<Message> {
@@ -90,24 +116,56 @@ impl Shell {
         if phase != VisiblePhase::Presenting {
             return quiet(phase.label());
         }
-        match &state.artwork {
+        let logo = state.logo.get();
+        if state.idle.is_ambient() {
+            return match logo {
+                Some(logo) => centered_logo(&logo.ambient),
+                None => Space::new(Fill, Fill).into(),
+            };
+        }
+        let screen = match &state.artwork {
             ArtworkScreen::NoGame => quiet("No game selected"),
-            ArtworkScreen::MissingArt { id, name } => missing(caption(id, name)),
+            ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
                 match &state.hero {
                     Some(path) => hero(path, label),
-                    None => name_only(label),
+                    None => name_only(label, logo.is_some()),
                 }
             }
+        };
+        if let Some(logo) = logo {
+            stack![screen, centered_logo(&logo.active)].into()
+        } else {
+            screen
         }
     }
 
     fn subscription(_state: &Self) -> Subscription<Message> {
-        iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll)
+        Subscription::batch([
+            iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll),
+            event::listen_with(|event, _, _| match event {
+                Event::Touch(
+                    touch::Event::FingerPressed { .. }
+                    | touch::Event::FingerMoved { .. }
+                    | touch::Event::FingerLifted { .. },
+                )
+                | Event::Mouse(
+                    mouse::Event::CursorMoved { .. }
+                    | mouse::Event::ButtonPressed(_)
+                    | mouse::Event::ButtonReleased(_)
+                    | mouse::Event::WheelScrolled { .. },
+                )
+                | Event::Keyboard(
+                    keyboard::Event::KeyPressed { .. } | keyboard::Event::KeyReleased { .. },
+                ) => Some(Message::Activity),
+                _ => None,
+            }),
+        ])
     }
 
     fn refresh(&mut self) {
+        let previous = visible(&self.host);
         let host = load_host(&self.paths);
         let library = load_library(&self.paths);
         let mut errors = Vec::new();
@@ -119,6 +177,7 @@ impl Shell {
             Ok(frame) => {
                 self.artwork = frame.screen;
                 self.hero = frame.hero;
+                self.logo.refresh(frame.logo);
             }
             Err(err) => errors.push(err),
         }
@@ -127,6 +186,8 @@ impl Shell {
         } else {
             self.note_error(errors.join("; "));
         }
+        self.idle
+            .poll(Instant::now(), previous, visible(&self.host));
     }
 
     fn note_error(&mut self, err: String) {
@@ -140,6 +201,7 @@ impl Shell {
 #[derive(Debug, Clone)]
 enum Message {
     Poll,
+    Activity,
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
@@ -149,21 +211,41 @@ fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-fn name_only<'a>(label: String) -> Element<'a, Message> {
-    container(text(label).size(40).color(Color::WHITE))
-        .center(Fill)
-        .style(field_style)
-        .into()
+fn name_only<'a>(label: String, has_logo: bool) -> Element<'a, Message> {
+    artwork_message(text(label).size(40).color(Color::WHITE), has_logo)
 }
 
-fn missing<'a>(label: String) -> Element<'a, Message> {
+fn missing<'a>(label: String, has_logo: bool) -> Element<'a, Message> {
     let body = column![
         text(label).size(40).color(Color::WHITE),
         text("Artwork unavailable").size(24).color(secondary_ink()),
     ]
     .spacing(12)
     .align_x(Horizontal::Center);
-    container(body).center(Fill).style(field_style).into()
+    artwork_message(body, has_logo)
+}
+
+fn artwork_message<'a>(
+    body: impl Into<Element<'a, Message>>,
+    has_logo: bool,
+) -> Element<'a, Message> {
+    let field = container(body).center(Fill).style(field_style);
+    if has_logo {
+        field.align_y(Vertical::Bottom).padding([56, 48]).into()
+    } else {
+        field.into()
+    }
+}
+
+fn centered_logo<'a>(handle: &image::Handle) -> Element<'a, Message> {
+    container(
+        image::Image::new(handle.clone())
+            .content_fit(ContentFit::Contain)
+            .width(logo::WIDTH)
+            .height(logo::HEIGHT),
+    )
+    .center(Fill)
+    .into()
 }
 
 fn hero<'a>(path: &'a Path, label: String) -> Element<'a, Message> {
@@ -225,7 +307,23 @@ fn load_host(paths: &Paths) -> Result<Host, String> {
 fn load_library(paths: &Paths) -> Result<LibraryFrame, String> {
     let selection = read_selection(paths)?;
     let selection = fill_name(paths, selection)?;
-    let hero = hero_path(&paths.steam_root, &selection)?;
+    let (hero, logo) = if let Selection::App { id, .. } = &selection {
+        let cache = paths.steam_root.join("appcache/librarycache");
+        let app = cache.join(id.to_string());
+        let hero = library_asset([
+            app.join("library_hero.jpg"),
+            app.join("library_hero.png"),
+            cache.join(format!("{id}_library_hero.jpg")),
+        ])?
+        .map(|(path, _)| path);
+        let logo = library_asset([app.join("logo.png"), cache.join(format!("{id}_logo.png"))])
+            .ok()
+            .flatten()
+            .or_else(|| logo::find_hashed(&app));
+        (hero, logo)
+    } else {
+        (None, None)
+    };
     let art = if hero.is_some() {
         ArtPresence::Present
     } else {
@@ -234,6 +332,7 @@ fn load_library(paths: &Paths) -> Result<LibraryFrame, String> {
     Ok(LibraryFrame {
         screen: artwork_screen(selection, art),
         hero,
+        logo,
     })
 }
 
@@ -267,19 +366,12 @@ fn fill_name(paths: &Paths, selection: Selection) -> Result<Selection, String> {
     }
 }
 
-fn hero_path(steam_root: &Path, selection: &Selection) -> Result<Option<PathBuf>, String> {
-    let Selection::App { id, .. } = selection else {
-        return Ok(None);
-    };
-    let id = id.to_string();
-    let candidates = [
-        steam_root.join(format!("appcache/librarycache/{id}/library_hero.jpg")),
-        steam_root.join(format!("appcache/librarycache/{id}/library_hero.png")),
-        steam_root.join(format!("appcache/librarycache/{id}_library_hero.jpg")),
-    ];
+fn library_asset(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Result<Option<(PathBuf, fs::Metadata)>, String> {
     for path in candidates {
         match path.metadata() {
-            Ok(meta) if meta.is_file() => return Ok(Some(path)),
+            Ok(meta) if meta.is_file() => return Ok(Some((path, meta))),
             Ok(_) => continue,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(format!("reading {}: {err}", path.display())),
