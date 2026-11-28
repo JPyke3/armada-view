@@ -374,29 +374,47 @@ fn drive(feature: &str) -> Result<(), String> {
 
 fn drive_phase(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     let before = expect_title(&stamp.display, "Armada View - Waiting for bottom screen")?;
-    capture(stamp, evidence, "before", &before)?;
+    capture_quiet(stamp, evidence, "before", &before, None)?;
     write_atomic(&stamp.runtime_dir.join(BOTTOM_ENV_FILE), &bottom_env())?;
     let after = expect_title(&stamp.display, "Armada View - No game")?;
-    capture(stamp, evidence, "after", &after)?;
+    capture_quiet(
+        stamp,
+        evidence,
+        "after",
+        &after,
+        Some(&evidence.join("before.png")),
+    )?;
     println!("shell-phase ok");
     Ok(())
 }
 
 fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     let before = expect_title(&stamp.display, "Armada View - No game")?;
-    capture(stamp, evidence, "awake", &before)?;
+    capture_quiet(stamp, evidence, "awake", &before, None)?;
     write_atomic(
         &stamp.runtime_dir.join(FEED_FILE),
         "output=on\nsystem=suspended\n",
     )?;
     let suspended = expect_title(&stamp.display, "Armada View - Suspended")?;
-    capture(stamp, evidence, "suspended", &suspended)?;
+    capture_quiet(
+        stamp,
+        evidence,
+        "suspended",
+        &suspended,
+        Some(&evidence.join("awake.png")),
+    )?;
     write_atomic(
         &stamp.runtime_dir.join(FEED_FILE),
         "output=on\nsystem=awake\n",
     )?;
     let resumed = expect_title(&stamp.display, "Armada View - No game")?;
-    capture(stamp, evidence, "resumed", &resumed)?;
+    capture_quiet(
+        stamp,
+        evidence,
+        "resumed",
+        &resumed,
+        Some(&evidence.join("suspended.png")),
+    )?;
     println!("shell-power ok");
     Ok(())
 }
@@ -424,10 +442,10 @@ fn wait_for_field(
     let mut last = String::from("no capture");
     while start.elapsed() < Duration::from_secs(4) {
         capture(stamp, evidence, name, title)?;
-        let pixel = png_pixel(&png, 40, 40)?;
-        if near(pixel, [0x0e, 0x14, 0x1b]) {
+        if painted_quiet(&png)? {
             return Ok(());
         }
+        let pixel = png_pixel(&png, 40, 40)?;
         last = format!("{pixel:?}");
         thread::sleep(Duration::from_millis(100));
     }
@@ -485,22 +503,26 @@ fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<()
         let moon = png_pixel(&png, 620, 261)?;
         let mean = png_mean(&png)?;
         let size = png_size(&png)?;
+        let (_, peak) = label_band(&png)?;
         let same = selected.exists() && same_bytes(&png, &selected)?;
+        // The no-game label is the same dark field. Its ink peaks at the
+        // secondary gray; the missing-art name is white.
         if near(corner, FIELD)
             && !near(moon, MOON)
             && mean < 0.12
             && !same
             && size == thor_bottom_px()
+            && peak > 0.9
         {
             return Ok(());
         }
         last = format!(
-            "size {size:?} mean {mean:.3} corner {corner:?} moon {moon:?} same_as_selected {same}"
+            "size {size:?} mean {mean:.3} corner {corner:?} moon {moon:?} peak {peak:.3} same_as_selected {same}"
         );
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
-        "missing-art screenshot still showed the hero ({last})"
+        "missing-art screenshot did not show the white game name ({last})"
     ))
 }
 
@@ -721,6 +743,83 @@ fn cleanup() -> Result<(), String> {
     }
     println!("cleaned pid {} and xvfb {}", stamp.pid, stamp.xvfb_pid);
     Ok(())
+}
+
+/// Quiet labels share one field and one gray ink. The first `import` of an
+/// Xvfb window is black, and the title changes before the next frame, so a
+/// single capture can show the previous label. Wait until the field is
+/// painted and, when `previous` is set, until those pixels differ.
+fn capture_quiet(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    title: &str,
+    previous: Option<&Path>,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join(format!("{name}.png"));
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(8) {
+        capture(stamp, evidence, name, title)?;
+        let same = match previous {
+            Some(prior) if prior.exists() => same_bytes(&png, prior)?,
+            _ => false,
+        };
+        let quiet = painted_quiet(&png)?;
+        if quiet && !same {
+            return Ok(());
+        }
+        last = format!("quiet {quiet} same_as_previous {same}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "{name} screenshot did not show a new quiet label ({last})"
+    ))
+}
+
+fn painted_quiet(path: &Path) -> Result<bool, String> {
+    let corner = png_pixel(path, 40, 40)?;
+    if !near(corner, FIELD) || png_size(path)? != thor_bottom_px() {
+        return Ok(false);
+    }
+    let (spread, peak) = label_band(path)?;
+    Ok(spread > 0.02 && peak > 0.4 && peak < 0.85)
+}
+
+fn label_band(path: &Path) -> Result<(f32, f32), String> {
+    let output = Command::new("convert")
+        .arg(path)
+        .args([
+            "-alpha",
+            "off",
+            "-crop",
+            "1000x180+120+450",
+            "+repage",
+            "-format",
+            "%[fx:standard_deviation] %[fx:maxima]",
+            "info:",
+        ])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert band failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace();
+    let spread = parts
+        .next()
+        .ok_or_else(|| format!("convert band {text}"))?
+        .parse()
+        .map_err(|_| format!("convert band {text}"))?;
+    let peak = parts
+        .next()
+        .ok_or_else(|| format!("convert band {text}"))?
+        .parse()
+        .map_err(|_| format!("convert band {text}"))?;
+    Ok((spread, peak))
 }
 
 fn capture(stamp: &Instance, evidence: &Path, name: &str, title: &str) -> Result<(), String> {
