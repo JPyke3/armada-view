@@ -5,6 +5,7 @@
 //! [`Host`]. The iced shell renders [`visible`] and does not own the rules.
 
 mod host;
+pub mod library;
 mod name;
 mod parse;
 
@@ -12,6 +13,10 @@ pub use host::{
     detail, observe, reduce, visible, BottomEnv, CompositorLink, DeviceProfile, Host, HostEvent,
     ObserveError, Orientation, OutputPower, Presentation, PrimaryFocus, SecondaryPanel,
     SecondaryState, SystemPower, VisiblePhase,
+};
+pub use library::{
+    artwork_screen, parse_manifest_name, parse_running_app, parse_selection, AppId, ArtPresence,
+    ArtworkScreen, GameName, LibraryError, Selection,
 };
 pub use name::{
     ConnectorName, DeviceId, DeviceName, NameError, TouchscreenName, WaylandDisplayName,
