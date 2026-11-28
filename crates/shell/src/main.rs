@@ -4,11 +4,13 @@
 //! `armada-run-bottom` sets that to the bottom gamescope. This process never
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
 
+mod apps;
 #[cfg(target_os = "linux")]
 mod display;
 mod idle;
 mod logo;
 mod navigation;
+mod performance;
 mod screens;
 mod settings;
 mod style;
@@ -29,6 +31,7 @@ use iced::{
 use idle::Idle;
 use logo::LogoCache;
 use navigation::{Action, Navigation, Screen};
+use performance::Performance;
 use settings::Settings;
 use std::fs;
 use std::io;
@@ -67,6 +70,8 @@ struct Shell {
     settings_path: Option<PathBuf>,
     settings_error: Option<&'static str>,
     navigation: Navigation,
+    apps: Option<Vec<apps::AppTile>>,
+    performance: Performance,
     window_size: iced::Size,
     paths: Paths,
     last_error: Option<String>,
@@ -112,12 +117,22 @@ impl Shell {
             settings_path,
             settings_error,
             navigation: Navigation::default(),
+            apps: None,
+            performance: Performance::default(),
             window_size,
             paths: Paths::from_env(),
             last_error: None,
         };
         shell.refresh();
-        (shell, Task::none())
+        let load_apps = Task::perform(
+            async {
+                tokio::task::spawn_blocking(apps::installed)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::AppsLoaded,
+        );
+        (shell, load_apps)
     }
 
     fn title(state: &Self) -> String {
@@ -128,7 +143,7 @@ impl Shell {
         let screen = state.navigation.screen();
         if state.idle.is_ambient() {
             format!("Armada View - {} (ambient)", state.artwork.title_suffix())
-        } else if screen == Screen::Apps {
+        } else if screen == Screen::Game {
             format!("Armada View - {}", state.artwork.title_suffix())
         } else {
             format!("Armada View - {}", screen.label())
@@ -139,10 +154,18 @@ impl Shell {
         match message {
             Message::Poll => state.refresh(),
             Message::Activity => state.idle.interact(Instant::now()),
+            Message::AppsLoaded(apps) => state.apps = Some(apps),
             Message::Navigate(action)
                 if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
             {
+                let previous = state.navigation.screen();
                 state.navigation.update(action);
+                if previous != state.navigation.screen() {
+                    state.performance.poll(
+                        Instant::now(),
+                        state.navigation.screen() == Screen::Performance,
+                    );
+                }
             }
             Message::SetAmbientTimeout(seconds)
                 if visible(&state.host) == VisiblePhase::Presenting
@@ -197,8 +220,9 @@ impl Shell {
             };
         }
         let content = match state.navigation.screen() {
-            Screen::Apps => state.apps(),
-            Screen::Performance => screens::performance(),
+            Screen::Game => state.game_view(),
+            Screen::Apps => apps::view(state.apps.as_deref(), state.window_size.width),
+            Screen::Performance => performance::performance(&state.performance, state.window_size),
             Screen::Settings => screens::settings(
                 host,
                 state.window_size,
@@ -209,7 +233,7 @@ impl Shell {
         state.navigation.view(content, Message::Navigate)
     }
 
-    fn apps(&self) -> Element<'_, Message> {
+    fn game_view(&self) -> Element<'_, Message> {
         let logo = self.logo.get();
         let screen = match &self.artwork {
             ArtworkScreen::NoGame => quiet("No game selected"),
@@ -275,12 +299,16 @@ impl Shell {
             self.note_error(errors.join("; "));
         }
         let phase = visible(&self.host);
-        self.idle.poll(
-            Instant::now(),
-            previous,
-            phase,
-            self.settings.ambient_timeout(),
-        );
+        let now = Instant::now();
+        let showing_performance =
+            phase == VisiblePhase::Presenting && self.navigation.screen() == Screen::Performance;
+        if showing_performance {
+            self.idle.interact(now);
+        } else {
+            self.idle
+                .poll(now, previous, phase, self.settings.ambient_timeout());
+        }
+        self.performance.poll(now, showing_performance);
         if phase != VisiblePhase::Presenting || self.idle.is_ambient() {
             self.navigation.update(Action::Close);
         }
@@ -300,6 +328,7 @@ enum Message {
     Activity,
     Navigate(Action),
     SetAmbientTimeout(NonZeroU64),
+    AppsLoaded(Vec<apps::AppTile>),
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {

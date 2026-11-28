@@ -1,4 +1,4 @@
-use crate::navigation::{self, Screen};
+use crate::navigation::{Screen, MENU_HEIGHT_INSET};
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
 use crate::Message;
 use armada_view_core::SecondaryState;
@@ -10,7 +10,7 @@ use iced::widget::{
 use iced::{border, color, Border, Element, Fill, Padding, Radians, Size, Theme};
 use std::num::NonZeroU64;
 
-const PAGE_INSET: u16 = 64;
+const PAGE_INSET: f32 = 64.0;
 const TIMEOUT_OPTIONS: [(u64, &str); 5] = [
     (15, "15 sec"),
     (30, "30 sec"),
@@ -18,32 +18,6 @@ const TIMEOUT_OPTIONS: [(u64, &str); 5] = [
     (120, "2 min"),
     (300, "5 min"),
 ];
-
-pub fn performance<'a>() -> Element<'a, Message> {
-    let bar = |height| {
-        container(Space::new(8, height))
-            .style(|_| container::Style::from(ACCENT).border(border::rounded(2)))
-    };
-    let glyph = row![bar(16), bar(28), bar(40)]
-        .spacing(6)
-        .align_y(Vertical::Bottom);
-    let status = container(
-        row![
-            glyph,
-            text("No game metrics available")
-                .size(34)
-                .font(SEMIBOLD)
-                .color(INK),
-        ]
-        .align_y(Vertical::Center)
-        .spacing(24),
-    )
-    .width(Fill)
-    .padding([36, 32])
-    .style(group_style);
-
-    page(Screen::Performance, status.into())
-}
 
 pub fn settings<'a>(
     host: &'a SecondaryState,
@@ -106,7 +80,7 @@ pub fn settings<'a>(
     .padding(Padding::ZERO.right(12));
     let body = container(scrollable(sections).height(Fill))
         .height(Fill)
-        .padding(Padding::ZERO.bottom(navigation::MENU_FOOTER - PAGE_INSET));
+        .padding(Padding::ZERO.bottom(MENU_HEIGHT_INSET - PAGE_INSET));
     page(Screen::Settings, body.into())
 }
 
