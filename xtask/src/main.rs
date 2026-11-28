@@ -259,6 +259,7 @@ fn launch(fixture: &str) -> Result<(), String> {
         .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
         .env("ARMADA_VIEW_STEAM_ROOT", &steam_root)
         .env("WINIT_UNIX_BACKEND", "x11")
+        .env("ICED_BACKEND", "tiny-skia")
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("ARMADA_VIEW_SELECTION")
         .env_remove("ARMADA_VIEW_AMBIENT_SECONDS")
