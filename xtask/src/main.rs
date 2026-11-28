@@ -533,9 +533,11 @@ fn png_size(path: &Path) -> Result<(u32, u32), String> {
 }
 
 fn png_mean(path: &Path) -> Result<f32, String> {
+    // `%[fx:mean]` averages alpha too. An opaque dark frame then looks like 0.31,
+    // the same ballpark as the hero. Drop alpha and average the color channels.
     let output = Command::new("convert")
         .arg(path)
-        .args(["-format", "%[fx:mean]", "info:"])
+        .args(["-alpha", "off", "-format", "%[fx:mean]", "info:"])
         .output()
         .map_err(|err| format!("convert: {err}"))?;
     if !output.status.success() {
