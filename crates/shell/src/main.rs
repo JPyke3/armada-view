@@ -59,6 +59,7 @@ struct Paths {
 
 enum DeviceEnv {
     File(PathBuf),
+    Snapshot(String),
     ArmadaCommand,
 }
 
@@ -385,6 +386,7 @@ fn read_device_env(source: &DeviceEnv) -> Result<String, String> {
         DeviceEnv::File(path) => {
             read_text(path)?.ok_or_else(|| format!("reading {}: not found", path.display()))
         }
+        DeviceEnv::Snapshot(text) => Ok(text.clone()),
         DeviceEnv::ArmadaCommand => {
             let output = std::process::Command::new("/usr/libexec/armada/device-env")
                 .output()
@@ -414,7 +416,9 @@ impl Paths {
             .unwrap_or_else(|| PathBuf::from("/tmp"));
         let device_env = match std::env::var_os("ARMADA_VIEW_DEVICE_ENV") {
             Some(path) => DeviceEnv::File(PathBuf::from(path)),
-            None => DeviceEnv::ArmadaCommand,
+            None => std::env::var("ARMADA_VIEW_DEVICE_PROFILE")
+                .map(DeviceEnv::Snapshot)
+                .unwrap_or(DeviceEnv::ArmadaCommand),
         };
         let selection = std::env::var_os("ARMADA_VIEW_SELECTION").map(PathBuf::from);
         let steam_root = std::env::var_os("ARMADA_VIEW_STEAM_ROOT")

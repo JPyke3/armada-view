@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Armada View
+Comment=Second-screen shell for Armada game mode
+Exec=armada-view
+Icon=io.github.JPyke3.ArmadaView
+Categories=Game;
+Terminal=false
