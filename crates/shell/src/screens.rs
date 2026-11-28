@@ -1,37 +1,11 @@
 use crate::navigation::Screen;
-use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
+use crate::style::{INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
 use crate::Message;
 use armada_view_core::SecondaryState;
 use iced::alignment::{Horizontal, Vertical};
 use iced::gradient::Linear;
-use iced::widget::{column, container, horizontal_rule, row, rule, text, Space};
-use iced::{border, color, Border, Element, Fill, Radians, Size, Theme};
-
-pub fn performance<'a>() -> Element<'a, Message> {
-    let bar = |height| {
-        container(Space::new(8, height))
-            .style(|_| container::Style::from(ACCENT).border(border::rounded(2)))
-    };
-    let glyph = row![bar(16), bar(28), bar(40)]
-        .spacing(6)
-        .align_y(Vertical::Bottom);
-    let status = container(
-        row![
-            glyph,
-            text("No game metrics available")
-                .size(34)
-                .font(SEMIBOLD)
-                .color(INK),
-        ]
-        .align_y(Vertical::Center)
-        .spacing(24),
-    )
-    .width(Fill)
-    .padding([36, 32])
-    .style(group_style);
-
-    page(Screen::Performance, status.into())
-}
+use iced::widget::{column, container, horizontal_rule, row, rule, text};
+use iced::{color, Border, Element, Fill, Radians, Size, Theme};
 
 pub fn settings(host: &SecondaryState, window_size: Size) -> Element<'_, Message> {
     let dimensions = format!("{:.0} × {:.0} px", window_size.width, window_size.height);
