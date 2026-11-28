@@ -25,6 +25,7 @@ fn main() {
         Some("drive") => drive_arg(&mut args),
         Some("cleanup") => cleanup(),
         Some("verify") => verify_arg(&mut args),
+        Some("proof") => proof(),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -48,7 +49,8 @@ cargo xtask doctor
 cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing>
 cargo xtask cleanup
 cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing>
-cargo xtask verify --all"
+cargo xtask verify --all
+cargo xtask proof"
     );
 }
 
@@ -384,6 +386,29 @@ fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), Strin
     Ok(())
 }
 
+fn wait_for_field(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    title: &str,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join(format!("{name}.png"));
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(4) {
+        capture(stamp, evidence, name, title)?;
+        let pixel = png_pixel(&png, 40, 40)?;
+        if near(pixel, [0x0e, 0x14, 0x1b]) {
+            return Ok(());
+        }
+        last = format!("{pixel:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "{name} screenshot was not the game-mode field ({last})"
+    ))
+}
+
 fn wait_for_hero(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
     let start = Instant::now();
     let png = evidence.join("selected.png");
@@ -431,6 +456,90 @@ fn png_pixel(path: &Path, x: u32, y: u32) -> Result<[u8; 3], String> {
         u8::from_str_radix(&text[range], 16).map_err(|_| format!("convert pixel {text}"))
     };
     Ok([channel(0..2)?, channel(2..4)?, channel(4..6)?])
+}
+
+fn proof() -> Result<(), String> {
+    let artifacts = PathBuf::from("/opt/cursor/artifacts");
+    fs::create_dir_all(&artifacts).map_err(|err| err.to_string())?;
+    let ran = (|| {
+        launch("artwork-selected")?;
+        let stamp = read_stamp()?.ok_or("proof launch left no stamp")?;
+        let evidence = root()?.join("target/verify-evidence/proof");
+        fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
+        let none = expect_title(&stamp.display, "Armada View - No game")?;
+        wait_for_field(&stamp, &evidence, "no-game", &none)?;
+        let video = artifacts.join("selection-change.mp4");
+        let video_arg = video.to_string_lossy().into_owned();
+        let mut ffmpeg = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "x11grab",
+                "-framerate",
+                "10",
+                "-video_size",
+                "1280x800",
+                "-i",
+                &stamp.display,
+                "-pix_fmt",
+                "yuv420p",
+                &video_arg,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                fs::File::create(evidence.join("ffmpeg.log")).map_err(|err| err.to_string())?,
+            ))
+            .spawn()
+            .map_err(|err| format!("ffmpeg: {err}"))?;
+        thread::sleep(Duration::from_millis(600));
+        let hero = stamp
+            .runtime_dir
+            .join("steam/appcache/librarycache/570/library_hero.png");
+        write_bytes(&hero, HERO_PNG)?;
+        write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
+        let selected = expect_title(&stamp.display, "Armada View - 570")?;
+        wait_for_hero(&stamp, &evidence, &selected)?;
+        thread::sleep(Duration::from_millis(900));
+        write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
+        let missing = expect_title(&stamp.display, "Armada View - 730 no art")?;
+        capture(&stamp, &evidence, "missing", &missing)?;
+        thread::sleep(Duration::from_millis(900));
+        let _ = Command::new("kill")
+            .args(["-INT", &ffmpeg.id().to_string()])
+            .status();
+        let _ = ffmpeg.wait();
+        copy_proof(
+            &evidence.join("no-game.png"),
+            &artifacts.join("no-game.png"),
+        )?;
+        copy_proof(
+            &evidence.join("selected.png"),
+            &artifacts.join("selected-game.png"),
+        )?;
+        copy_proof(
+            &evidence.join("missing.png"),
+            &artifacts.join("missing-art.png"),
+        )?;
+        let meta = fs::metadata(&video).map_err(|err| err.to_string())?;
+        if meta.len() < 1024 {
+            return Err(format!("video is only {} bytes", meta.len()));
+        }
+        println!("proof ok {}", video.display());
+        Ok(())
+    })();
+    let cleaned = cleanup();
+    match (ran, cleaned) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(()), Err(err)) => Err(err),
+        (Err(err), Err(cleanup_err)) => Err(format!("{err}; cleanup: {cleanup_err}")),
+    }
+}
+
+fn copy_proof(from: &Path, to: &Path) -> Result<(), String> {
+    fs::copy(from, to).map_err(|err| format!("copy {}: {err}", from.display()))?;
+    Ok(())
 }
 
 fn drive_artwork_missing(stamp: &Instance, evidence: &Path) -> Result<(), String> {

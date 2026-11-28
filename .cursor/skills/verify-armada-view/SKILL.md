@@ -80,6 +80,8 @@ Cleanup kills the pid and the Xvfb pid recorded in the stamp. It does not kill b
 
 `cargo xtask` is the helper. The alias is in `.cargo/config.toml`. The implementation is `xtask/src/main.rs`. Do not reimplement the screenshot beside it.
 
+`cargo xtask proof` records the no-game, selected-hero, and missing-art frames, plus `selection-change.mp4`, under `/opt/cursor/artifacts`. CI does not run it.
+
 ```
 cargo xtask help
 ```
