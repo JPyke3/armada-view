@@ -420,14 +420,18 @@ fn wait_for_hero(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), S
     let start = Instant::now();
     let png = evidence.join("selected.png");
     let mut last = String::from("no capture");
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_secs(15) {
         capture(stamp, evidence, "selected", title)?;
         let sky = png_pixel(&png, 620, 70)?;
         let moon = png_pixel(&png, 620, 261)?;
-        if near(sky, SKY) && near(moon, MOON) {
+        let mean = png_mean(&png)?;
+        let size = png_size(&png)?;
+        // The title can change a frame before the hero is on screen. A field-colored
+        // sample with a low mean is still the previous screen.
+        if near(sky, SKY) && near(moon, MOON) && mean > 0.2 && size == thor_bottom_px() {
             return Ok(());
         }
-        last = format!("sky {sky:?} moon {moon:?}");
+        last = format!("size {size:?} mean {mean:.3} sky {sky:?} moon {moon:?}");
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
@@ -448,11 +452,20 @@ fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<()
         capture(stamp, evidence, "missing", title)?;
         let corner = png_pixel(&png, 40, 40)?;
         let moon = png_pixel(&png, 620, 261)?;
+        let mean = png_mean(&png)?;
+        let size = png_size(&png)?;
         let same = selected.exists() && same_bytes(&png, &selected)?;
-        if near(corner, FIELD) && !near(moon, MOON) && !same {
+        if near(corner, FIELD)
+            && !near(moon, MOON)
+            && mean < 0.12
+            && !same
+            && size == thor_bottom_px()
+        {
             return Ok(());
         }
-        last = format!("corner {corner:?} moon {moon:?} same_as_selected {same}");
+        last = format!(
+            "size {size:?} mean {mean:.3} corner {corner:?} moon {moon:?} same_as_selected {same}"
+        );
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
@@ -486,6 +499,55 @@ fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
         .iter()
         .zip(expected)
         .all(|(got, want)| got.abs_diff(want) <= 12)
+}
+
+fn thor_bottom_px() -> (u32, u32) {
+    (THOR_BOTTOM_WIDTH as u32, THOR_BOTTOM_HEIGHT as u32)
+}
+
+fn png_size(path: &Path) -> Result<(u32, u32), String> {
+    let output = Command::new("convert")
+        .arg(path)
+        .args(["-format", "%w %h", "info:"])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert size failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace();
+    let width = parts
+        .next()
+        .ok_or("convert size missing width")?
+        .parse()
+        .map_err(|_| format!("convert size {text}"))?;
+    let height = parts
+        .next()
+        .ok_or("convert size missing height")?
+        .parse()
+        .map_err(|_| format!("convert size {text}"))?;
+    Ok((width, height))
+}
+
+fn png_mean(path: &Path) -> Result<f32, String> {
+    let output = Command::new("convert")
+        .arg(path)
+        .args(["-format", "%[fx:mean]", "info:"])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert mean failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .map_err(|_| format!("convert mean {}", String::from_utf8_lossy(&output.stdout)))
 }
 
 fn png_pixel(path: &Path, x: u32, y: u32) -> Result<[u8; 3], String> {
