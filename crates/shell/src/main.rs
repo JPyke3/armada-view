@@ -9,6 +9,7 @@ mod display;
 mod idle;
 mod logo;
 mod navigation;
+mod performance;
 mod screens;
 mod style;
 
@@ -28,6 +29,7 @@ use iced::{
 use idle::Idle;
 use logo::LogoCache;
 use navigation::{Action, Navigation, Screen};
+use performance::Performance;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -61,6 +63,7 @@ struct Shell {
     logo: LogoCache,
     idle: Idle,
     navigation: Navigation,
+    performance: Performance,
     window_size: iced::Size,
     paths: Paths,
     last_error: Option<String>,
@@ -94,6 +97,7 @@ impl Shell {
             logo: LogoCache::default(),
             idle: Idle::from_env(),
             navigation: Navigation::default(),
+            performance: Performance::default(),
             window_size,
             paths: Paths::from_env(),
             last_error: None,
@@ -124,7 +128,14 @@ impl Shell {
             Message::Navigate(action)
                 if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
             {
+                let previous = state.navigation.screen();
                 state.navigation.update(action);
+                if previous != state.navigation.screen() {
+                    state.performance.poll(
+                        Instant::now(),
+                        state.navigation.screen() == Screen::Performance,
+                    );
+                }
             }
             Message::Navigate(_) => {}
         }
@@ -152,7 +163,7 @@ impl Shell {
         }
         let content = match state.navigation.screen() {
             Screen::Apps => state.apps(),
-            Screen::Performance => screens::performance(),
+            Screen::Performance => performance::performance(&state.performance, state.window_size),
             Screen::Settings => screens::settings(host, state.window_size),
         };
         state.navigation.view(content, Message::Navigate)
@@ -224,7 +235,15 @@ impl Shell {
             self.note_error(errors.join("; "));
         }
         let phase = visible(&self.host);
-        self.idle.poll(Instant::now(), previous, phase);
+        let now = Instant::now();
+        let showing_performance =
+            phase == VisiblePhase::Presenting && self.navigation.screen() == Screen::Performance;
+        if showing_performance {
+            self.idle.interact(now);
+        } else {
+            self.idle.poll(now, previous, phase);
+        }
+        self.performance.poll(now, showing_performance);
         if phase != VisiblePhase::Presenting || self.idle.is_ambient() {
             self.navigation.update(Action::Close);
         }

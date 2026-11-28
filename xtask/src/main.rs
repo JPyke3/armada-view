@@ -5,6 +5,7 @@
 //! verification skill runs.
 
 mod ambient;
+mod performance;
 
 use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ fn main() {
         Some("cleanup") => cleanup(),
         Some("verify") => verify_arg(&mut args),
         Some("proof") => proof(),
+        Some("performance-preview") => performance::preview(),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -52,6 +54,7 @@ cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing|ambi
 cargo xtask cleanup
 cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask verify --all
+cargo xtask performance-preview
 cargo xtask proof"
     );
 }
@@ -200,6 +203,10 @@ fn verify(feature: &str) -> Result<(), String> {
 }
 
 fn launch(fixture: &str) -> Result<(), String> {
+    launch_with_backend(fixture, "tiny-skia")
+}
+
+fn launch_with_backend(fixture: &str, backend: &str) -> Result<(), String> {
     require_tools()?;
     if let Some(existing) = read_stamp()? {
         if pid_alive(existing.pid) {
@@ -259,10 +266,11 @@ fn launch(fixture: &str) -> Result<(), String> {
         .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
         .env("ARMADA_VIEW_STEAM_ROOT", &steam_root)
         .env("WINIT_UNIX_BACKEND", "x11")
-        .env("ICED_BACKEND", "tiny-skia")
+        .env("ICED_BACKEND", backend)
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("ARMADA_VIEW_SELECTION")
         .env_remove("ARMADA_VIEW_AMBIENT_SECONDS")
+        .env("ARMADA_VIEW_MANGOHUD_LOG_DIR", runtime.join("mangohud"))
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             shell_log.try_clone().map_err(|err| err.to_string())?,
