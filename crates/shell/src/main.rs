@@ -3,12 +3,14 @@
 //! The process environment decides which display the window opens on.
 //! `armada-run-bottom` sets that to the bottom gamescope. This process never
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
-//! While the host is presenting, the window shows the selected game's library hero.
 
 #[cfg(target_os = "linux")]
 mod display;
 mod idle;
 mod logo;
+mod navigation;
+mod screens;
+mod style;
 
 use armada_view_core::{
     artwork_screen, observe, parse_manifest_name, parse_running_app, parse_selection, visible,
@@ -25,21 +27,23 @@ use iced::{
 };
 use idle::Idle;
 use logo::LogoCache;
+use navigation::{Action, Navigation, Screen};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
+    let window_size = initial_window_size();
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
         .style(Shell::style)
-        .window_size(initial_window_size())
+        .window_size(window_size)
         .position(iced::window::Position::Specific(Point::ORIGIN))
         .decorations(false)
         .resizable(false)
         .subscription(Shell::subscription)
-        .run_with(Shell::boot)
+        .run_with(move || Shell::boot(window_size))
 }
 
 fn initial_window_size() -> iced::Size {
@@ -56,6 +60,8 @@ struct Shell {
     hero: Option<PathBuf>,
     logo: LogoCache,
     idle: Idle,
+    navigation: Navigation,
+    window_size: iced::Size,
     paths: Paths,
     last_error: Option<String>,
 }
@@ -80,13 +86,15 @@ struct LibraryFrame {
 }
 
 impl Shell {
-    fn boot() -> (Self, Task<Message>) {
+    fn boot(window_size: iced::Size) -> (Self, Task<Message>) {
         let mut shell = Self {
             host: Host::Unknown,
             artwork: ArtworkScreen::NoGame,
             hero: None,
             logo: LogoCache::default(),
             idle: Idle::from_env(),
+            navigation: Navigation::default(),
+            window_size,
             paths: Paths::from_env(),
             last_error: None,
         };
@@ -96,14 +104,16 @@ impl Shell {
 
     fn title(state: &Self) -> String {
         let phase = visible(&state.host);
-        if phase == VisiblePhase::Presenting {
-            let mut title = format!("Armada View - {}", state.artwork.title_suffix());
-            if state.idle.is_ambient() {
-                title.push_str(" (ambient)");
-            }
-            title
+        if phase != VisiblePhase::Presenting {
+            return format!("Armada View - {}", phase.label());
+        }
+        let screen = state.navigation.screen();
+        if state.idle.is_ambient() {
+            format!("Armada View - {} (ambient)", state.artwork.title_suffix())
+        } else if screen == Screen::Apps {
+            format!("Armada View - {}", state.artwork.title_suffix())
         } else {
-            format!("Armada View - {}", phase.label())
+            format!("Armada View - {}", screen.label())
         }
     }
 
@@ -111,6 +121,12 @@ impl Shell {
         match message {
             Message::Poll => state.refresh(),
             Message::Activity => state.idle.interact(Instant::now()),
+            Message::Navigate(action)
+                if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
+            {
+                state.navigation.update(action);
+            }
+            Message::Navigate(_) => {}
         }
     }
 
@@ -124,22 +140,32 @@ impl Shell {
 
     fn view(state: &Self) -> Element<Message> {
         let phase = visible(&state.host);
-        if phase != VisiblePhase::Presenting {
-            return quiet(phase.label());
-        }
-        let logo = state.logo.get();
+        let host = match &state.host {
+            Host::Secondary(host) if phase == VisiblePhase::Presenting => host,
+            _ => return quiet(phase.label()),
+        };
         if state.idle.is_ambient() {
-            return match logo {
+            return match state.logo.get() {
                 Some(logo) => centered_logo(&logo.ambient),
                 None => Space::new(Fill, Fill).into(),
             };
         }
-        let screen = match &state.artwork {
+        let content = match state.navigation.screen() {
+            Screen::Apps => state.apps(),
+            Screen::Performance => screens::performance(),
+            Screen::Settings => screens::settings(host, state.window_size),
+        };
+        state.navigation.view(content, Message::Navigate)
+    }
+
+    fn apps(&self) -> Element<'_, Message> {
+        let logo = self.logo.get();
+        let screen = match &self.artwork {
             ArtworkScreen::NoGame => quiet("No game selected"),
             ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
-                if let Some(path) = &state.hero {
+                if let Some(path) = &self.hero {
                     return hero(path, label, logo.map(|logo| &logo.active));
                 }
                 name_only(label, logo.is_some())
@@ -197,8 +223,11 @@ impl Shell {
         } else {
             self.note_error(errors.join("; "));
         }
-        self.idle
-            .poll(Instant::now(), previous, visible(&self.host));
+        let phase = visible(&self.host);
+        self.idle.poll(Instant::now(), previous, phase);
+        if phase != VisiblePhase::Presenting || self.idle.is_ambient() {
+            self.navigation.update(Action::Close);
+        }
     }
 
     fn note_error(&mut self, err: String) {
@@ -213,6 +242,7 @@ impl Shell {
 enum Message {
     Poll,
     Activity,
+    Navigate(Action),
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
@@ -264,6 +294,12 @@ fn hero<'a>(path: &'a Path, label: String, logo: Option<&image::Handle>) -> Elem
         .content_fit(ContentFit::Cover)
         .width(Fill)
         .height(Fill);
+    let padding = iced::Padding::from([56, 48]).right(navigation::CAPTION_RIGHT_INSET);
+    let padding = if logo.is_some() {
+        padding
+    } else {
+        padding.bottom(88).left(64)
+    };
     let title: Element<'_, Message> = match logo {
         Some(handle) => {
             container(image::Image::new(handle.clone()).content_fit(ContentFit::Contain))
@@ -271,12 +307,16 @@ fn hero<'a>(path: &'a Path, label: String, logo: Option<&image::Handle>) -> Elem
                 .max_height(144)
                 .into()
         }
-        None => text(label).size(64).color(Color::WHITE).into(),
+        None => text(label)
+            .size(64)
+            .font(style::SEMIBOLD)
+            .color(style::INK)
+            .into(),
     };
     let caption = container(title)
         .width(Fill)
         .height(Fill)
-        .padding([56, 48])
+        .padding(padding)
         .align_y(Vertical::Bottom)
         .align_x(Horizontal::Left)
         .style(scrim_style);
