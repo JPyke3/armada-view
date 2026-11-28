@@ -4,6 +4,7 @@
 //! `armada-run-bottom` sets that to the bottom gamescope. This process never
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
 
+mod apps;
 #[cfg(target_os = "linux")]
 mod display;
 mod idle;
@@ -61,6 +62,7 @@ struct Shell {
     logo: LogoCache,
     idle: Idle,
     navigation: Navigation,
+    apps: Option<Vec<apps::AppTile>>,
     window_size: iced::Size,
     paths: Paths,
     last_error: Option<String>,
@@ -94,12 +96,21 @@ impl Shell {
             logo: LogoCache::default(),
             idle: Idle::from_env(),
             navigation: Navigation::default(),
+            apps: None,
             window_size,
             paths: Paths::from_env(),
             last_error: None,
         };
         shell.refresh();
-        (shell, Task::none())
+        let load_apps = Task::perform(
+            async {
+                tokio::task::spawn_blocking(apps::installed)
+                    .await
+                    .unwrap_or_default()
+            },
+            Message::AppsLoaded,
+        );
+        (shell, load_apps)
     }
 
     fn title(state: &Self) -> String {
@@ -110,7 +121,7 @@ impl Shell {
         let screen = state.navigation.screen();
         if state.idle.is_ambient() {
             format!("Armada View - {} (ambient)", state.artwork.title_suffix())
-        } else if screen == Screen::Apps {
+        } else if screen == Screen::Game {
             format!("Armada View - {}", state.artwork.title_suffix())
         } else {
             format!("Armada View - {}", screen.label())
@@ -121,6 +132,7 @@ impl Shell {
         match message {
             Message::Poll => state.refresh(),
             Message::Activity => state.idle.interact(Instant::now()),
+            Message::AppsLoaded(apps) => state.apps = Some(apps),
             Message::Navigate(action)
                 if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
             {
@@ -151,14 +163,15 @@ impl Shell {
             };
         }
         let content = match state.navigation.screen() {
-            Screen::Apps => state.apps(),
+            Screen::Game => state.game_view(),
+            Screen::Apps => apps::view(state.apps.as_deref(), state.window_size.width),
             Screen::Performance => screens::performance(),
             Screen::Settings => screens::settings(host, state.window_size),
         };
         state.navigation.view(content, Message::Navigate)
     }
 
-    fn apps(&self) -> Element<'_, Message> {
+    fn game_view(&self) -> Element<'_, Message> {
         let logo = self.logo.get();
         let screen = match &self.artwork {
             ArtworkScreen::NoGame => quiet("No game selected"),
@@ -243,6 +256,7 @@ enum Message {
     Poll,
     Activity,
     Navigate(Action),
+    AppsLoaded(Vec<apps::AppTile>),
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
