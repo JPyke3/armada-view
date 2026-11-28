@@ -12,10 +12,13 @@ const CONTROL_INSET: u16 = DRAWER_INSET + DRAWER_PADDING;
 const CONTROL_WIDTH: u16 = 204;
 const CONTROL_HEIGHT: u16 = 136;
 const ITEM_SPACING: u16 = 16;
+const DESTINATION_HEIGHT: u16 = 112;
 pub const CAPTION_RIGHT_INSET: f32 = (CONTROL_INSET + CONTROL_WIDTH + 24) as f32;
+pub const MENU_HEIGHT_INSET: f32 = (CONTROL_INSET + CONTROL_HEIGHT + 16) as f32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
+    Game,
     Apps,
     Performance,
     Settings,
@@ -24,6 +27,7 @@ pub enum Screen {
 impl Screen {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Game => "Game",
             Self::Apps => "Apps",
             Self::Performance => "Performance",
             Self::Settings => "Settings",
@@ -46,7 +50,7 @@ pub enum Action {
 
 impl Default for Navigation {
     fn default() -> Self {
-        Self::Viewing(Screen::Apps)
+        Self::Viewing(Screen::Game)
     }
 }
 
@@ -114,6 +118,7 @@ fn drawer<'a>(screen: Screen) -> Element<'a, Action> {
         .padding(0)
         .style(|_, status| control_style(status, false));
     let destinations = column![
+        destination(Screen::Game, screen),
         destination(Screen::Apps, screen),
         destination(Screen::Performance, screen),
         destination(Screen::Settings, screen),
@@ -162,7 +167,7 @@ fn destination<'a>(screen: Screen, current: Screen) -> Element<'a, Action> {
     let selected = screen == current;
     let (rail, marker): (Element<'_, _>, Element<'_, _>) = if selected {
         (
-            icon_part(6, 80, ACCENT),
+            icon_part(6, 68, ACCENT),
             text("Current").size(25).font(SEMIBOLD).color(ACCENT).into(),
         )
     } else {
@@ -182,7 +187,7 @@ fn destination<'a>(screen: Screen, current: Screen) -> Element<'a, Action> {
     button(container(contents).center_y(Fill))
         .on_press(Action::Select(screen))
         .width(Fill)
-        .height(CONTROL_HEIGHT)
+        .height(DESTINATION_HEIGHT)
         .padding(0)
         .style(move |_, status| control_style(status, selected))
         .into()
@@ -190,6 +195,14 @@ fn destination<'a>(screen: Screen, current: Screen) -> Element<'a, Action> {
 
 fn screen_icon<'a>(screen: Screen, color: Color) -> Element<'a, Action> {
     match screen {
+        Screen::Game => column![
+            container(Space::new(30, 21)).style(move |_| container::Style::default()
+                .border(border::rounded(3).width(3).color(color))),
+            icon_part(14, 3, color),
+        ]
+        .spacing(4)
+        .align_x(Horizontal::Center)
+        .into(),
         Screen::Apps => {
             let pair = || row![icon_part(13, 13, color), icon_part(13, 13, color)].spacing(5);
             column![pair(), pair()].spacing(5).into()
