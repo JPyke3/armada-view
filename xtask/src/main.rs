@@ -12,7 +12,7 @@ use std::env;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -219,12 +219,14 @@ fn launch(fixture: &str) -> Result<(), String> {
     write_fixture(&runtime, fixture)?;
     cargo(&["build", "-p", "armada-view"])?;
 
-    let display_num = free_display()?;
-    let display = format!(":{display_num}");
-    let xvfb_log = fs::File::create(runtime.join("xvfb.log")).map_err(|err| err.to_string())?;
-    let xvfb = Command::new("Xvfb")
+    let display_path = runtime.join("display-number");
+    let display_file = fs::File::create(&display_path).map_err(|err| err.to_string())?;
+    let log_path = runtime.join("xvfb.log");
+    let xvfb_log = fs::File::create(&log_path).map_err(|err| err.to_string())?;
+    let mut xvfb = Command::new("Xvfb")
         .args([
-            &display,
+            "-displayfd",
+            "1",
             "-screen",
             "0",
             &format!("{THOR_BOTTOM_WIDTH}x{THOR_BOTTOM_HEIGHT}x24"),
@@ -232,16 +234,18 @@ fn launch(fixture: &str) -> Result<(), String> {
             "tcp",
         ])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(
-            xvfb_log.try_clone().map_err(|err| err.to_string())?,
-        ))
+        .stdout(display_file)
         .stderr(Stdio::from(xvfb_log))
         .spawn()
         .map_err(|err| format!("starting Xvfb: {err}"))?;
-    if let Err(err) = wait_for_display(display_num) {
-        kill_pid(xvfb.id());
-        return Err(err);
-    }
+    let display_num = wait_for_display(&mut xvfb, &display_path).map_err(|err| {
+        if let Ok(None) = xvfb.try_wait() {
+            kill_pid(xvfb.id());
+        }
+        let log = fs::read_to_string(log_path).unwrap_or_default();
+        format!("{err}\n--- xvfb.log ---\n{log}")
+    })?;
+    let display = format!(":{display_num}");
 
     let steam_root = runtime.join("steam");
     fs::create_dir_all(&steam_root).map_err(|err| err.to_string())?;
@@ -923,26 +927,21 @@ fn write_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
 
 const HERO_PNG: &[u8] = include_bytes!("hero.png");
 
-fn wait_for_display(number: u32) -> Result<(), String> {
-    let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
+fn wait_for_display(xvfb: &mut Child, display_path: &Path) -> Result<u32, String> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(5) {
-        if socket.exists() {
-            return Ok(());
+        if let Some(status) = xvfb.try_wait().map_err(|err| err.to_string())? {
+            return Err(format!("Xvfb exited before reporting a display: {status}"));
+        }
+        let text = fs::read_to_string(display_path).map_err(|err| err.to_string())?;
+        if let Some(number) = text.strip_suffix('\n') {
+            return number
+                .parse()
+                .map_err(|err| format!("invalid Xvfb display number {number:?}: {err}"));
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err(format!("Xvfb did not create {}", socket.display()))
-}
-
-fn free_display() -> Result<u32, String> {
-    for number in 80..100 {
-        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
-        if !socket.exists() {
-            return Ok(number);
-        }
-    }
-    Err("no free X display in :80-:99".to_string())
+    Err("Xvfb did not report a display within 5 seconds".to_string())
 }
 
 fn require_tools() -> Result<(), String> {
