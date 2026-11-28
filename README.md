@@ -2,6 +2,8 @@
 
 Second-screen shell for Armada game mode. The host model lives in `crates/core`. The iced window lives in `crates/shell`.
 
+See the [proposed bottom-screen design](design/README.md) for the editable Figcraft prototype and screen previews.
+
 ```
 cargo xtask ci
 ```
