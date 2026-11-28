@@ -94,6 +94,7 @@ dependencies = [
  "armada-view-core",
  "iced",
  "image",
+ "smithay-client-toolkit 0.19.2",
 ]
 
 [[package]]

@@ -5,6 +5,8 @@
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
 //! While the host is presenting, the window shows the selected game's library hero.
 
+#[cfg(target_os = "linux")]
+mod display;
 mod idle;
 mod logo;
 
@@ -32,12 +34,20 @@ fn main() -> iced::Result {
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
         .style(Shell::style)
-        .window_size(iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT))
+        .window_size(initial_window_size())
         .position(iced::window::Position::Specific(Point::ORIGIN))
         .decorations(false)
         .resizable(false)
         .subscription(Shell::subscription)
         .run_with(Shell::boot)
+}
+
+fn initial_window_size() -> iced::Size {
+    #[cfg(target_os = "linux")]
+    if let Some(size) = display::output_size() {
+        return size;
+    }
+    iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT)
 }
 
 struct Shell {
