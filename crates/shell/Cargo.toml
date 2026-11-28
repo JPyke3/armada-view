@@ -12,3 +12,6 @@ path = "src/main.rs"
 armada-view-core = { path = "../core" }
 iced = { version = "0.13.1", default-features = false, features = ["tiny-skia", "tokio", "fira-sans", "image"] }
 image = { version = "0.24.9", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay-client-toolkit = { version = "0.19", default-features = false }
