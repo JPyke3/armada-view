@@ -1,11 +1,11 @@
 ---
 name: verify-armada-view
-description: "Drive the armada-view second-screen shell the way a user does. Launch the iced window against a mock Armada game-mode fixture, click the panel, and capture the window title plus a screenshot. Use when changing the shell, the host snapshot, or this harness."
+description: "Drive the armada-view second-screen shell the way a user does. Launch the iced window against a mock Armada game-mode fixture and capture the window title plus a screenshot. Use when changing the shell, the host snapshot, the library artwork, or this harness."
 ---
 
 # Verify armada-view
 
-The surface is one iced window. The user reads the phase in the window title and on the panel, and taps the panel. The stable handle is the window title. The screenshot is the pixel record of the same moment.
+The surface is one iced window. The user reads the phase in the window title and on the panel. While the host is presenting, the title is the artwork suffix and the panel is the game artwork. The stable handle is the window title. The screenshot is the pixel record of the same moment.
 
 Run every command from the repository root.
 
@@ -17,7 +17,9 @@ Build once, then start an isolated instance:
 cargo xtask launch --fixture waiting
 ```
 
-Fixtures are `waiting`, `presenting`, `absent`, `dark`, and `suspended`. `launch` writes a device profile in the same `printf %q` form as `/usr/libexec/armada/device-env`, and writes `armada-bottom-env` when the fixture has a bottom compositor. It starts Xvfb, starts `armada-view` on that display, and waits until the title contains the fixture's phase.
+Fixtures are `waiting`, `presenting`, `absent`, `dark`, `suspended`, `artwork-selected`, and `artwork-missing`. `launch` writes a device profile in the same `printf %q` form as `/usr/libexec/armada/device-env`, and writes `armada-bottom-env` when the fixture has a bottom compositor. It starts Xvfb, starts `armada-view` on that display, and waits until the title contains the fixture's phase.
+
+Every Xvfb launch sets `ARMADA_VIEW_STEAM_ROOT` to `steam` under the runtime directory. `artwork-selected` and `artwork-missing` also set `ARMADA_VIEW_SELECTION` to `selection` under that directory. The selection file is absent until a drive writes it, so those fixtures become ready on `Armada View - No game`. `presenting` uses that same title. `waiting` stays `Waiting for bottom screen`.
 
 Ready means the title is already the fixture phase. A process that exists with the title `Armada View - Starting` is not ready.
 
@@ -49,21 +51,22 @@ The harness is `cargo xtask`. It drives the real binary. It does not call `reduc
 
 ```
 cargo xtask drive shell-phase
-cargo xtask drive shell-tap
 cargo xtask drive shell-power
+cargo xtask drive artwork-selected
+cargo xtask drive artwork-missing
 ```
 
 `drive` reads the feature file, acts on the running window, and writes evidence under `target/verify-evidence/<feature>/`. A drive without a launch is a failure.
 
-`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. `cargo xtask verify --all` runs the three features. `cargo xtask ci` runs fmt, clippy `-D warnings`, tests, `host-check`, and `verify --all`.
+`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. `cargo xtask verify --all` runs `shell-phase`, `shell-power`, `artwork-selected`, and `artwork-missing`. `cargo xtask ci` runs fmt, clippy `-D warnings`, tests, `host-check`, and those four features.
 
 ## Evidence
 
-Each capture writes `<name>.title.txt`, `<name>.png`, and an `actions.log` line with the title and the png path. The png is the window, not the whole X server. Proof is the title file and the png together. The title file is the action result. The png must show the same phase text.
+Each capture writes `<name>.title.txt`, `<name>.png`, and an `actions.log` line with the title and the png path. The png is the window, not the whole X server. Proof is the title file and the png together. The title file is the action result. A phase screen's png shows that phase label. Selected artwork shows the hero and the game name. Missing artwork shows the name and `Artwork unavailable`.
 
 Mocks are the fixture files in the runtime directory. They stand in for Armada's device profile, the bottom-gamescope environment file, and the proposed power feed. The feed file is not written by Armada today. The shell keeps the last good snapshot when a read fails, so a proof that only checks the title after a partial write is invalid. The harness replaces files by rename.
 
-This run used Xvfb, an XTEST pointer click, and `WINIT_UNIX_BACKEND=x11`. The device will not do those steps. On a device, `armada-run-bottom` sources `armada-bottom-env`, which sets `WAYLAND_DISPLAY` to `gamescope-secondary`. The bottom touchscreen arrives as a gamescope passthrough touch, and `/usr/libexec/armada/device-env` prints the profile. Those steps stay unverified until a run on the device covers them.
+This run used Xvfb and `WINIT_UNIX_BACKEND=x11`. The device will not do those steps. On a device, `armada-run-bottom` sources `armada-bottom-env`, which sets `WAYLAND_DISPLAY` to `gamescope-secondary`. The bottom touchscreen arrives as a gamescope passthrough touch, and `/usr/libexec/armada/device-env` prints the profile. Those steps stay unverified until a run on the device covers them.
 
 ## Cleanup
 
@@ -75,7 +78,7 @@ Cleanup kills the pid and the Xvfb pid recorded in the stamp. It does not kill b
 
 ## Helpers
 
-`cargo xtask` is the helper. The alias is in `.cargo/config.toml`. The implementation is `xtask/src/main.rs`. Do not reimplement the click or the screenshot beside it.
+`cargo xtask` is the helper. The alias is in `.cargo/config.toml`. The implementation is `xtask/src/main.rs`. Do not reimplement the screenshot beside it.
 
 ```
 cargo xtask help

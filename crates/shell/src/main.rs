@@ -3,11 +3,16 @@
 //! The process environment decides which display the window opens on.
 //! `armada-run-bottom` sets that to the bottom gamescope. This process never
 //! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
+//! While the host is presenting, the window shows the selected game's library hero.
 
-use armada_view_core::{detail, observe, visible, BOTTOM_ENV_FILE, FEED_FILE};
-use iced::event::{self, Event};
-use iced::widget::{column, container, text};
-use iced::{Element, Fill, Subscription, Task, Theme};
+use armada_view_core::{
+    artwork_screen, observe, parse_manifest_name, parse_running_app, parse_selection, visible,
+    AppId, ArtPresence, ArtworkScreen, GameName, Host, Selection, VisiblePhase, BOTTOM_ENV_FILE,
+    FEED_FILE,
+};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{column, container, image, stack, text};
+use iced::{Background, Color, ContentFit, Element, Fill, Subscription, Task, Theme};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -24,8 +29,9 @@ fn main() -> iced::Result {
 }
 
 struct Shell {
-    host: armada_view_core::Host,
-    taps: u32,
+    host: Host,
+    artwork: ArtworkScreen,
+    hero: Option<PathBuf>,
     paths: Paths,
     last_error: Option<String>,
 }
@@ -33,6 +39,8 @@ struct Shell {
 struct Paths {
     device_env: DeviceEnv,
     runtime: PathBuf,
+    selection: Option<PathBuf>,
+    steam_root: PathBuf,
 }
 
 enum DeviceEnv {
@@ -40,11 +48,17 @@ enum DeviceEnv {
     ArmadaCommand,
 }
 
+struct LibraryFrame {
+    screen: ArtworkScreen,
+    hero: Option<PathBuf>,
+}
+
 impl Shell {
     fn boot() -> (Self, Task<Message>) {
         let mut shell = Self {
-            host: armada_view_core::Host::Unknown,
-            taps: 0,
+            host: Host::Unknown,
+            artwork: ArtworkScreen::NoGame,
+            hero: None,
             paths: Paths::from_env(),
             last_error: None,
         };
@@ -53,63 +67,68 @@ impl Shell {
     }
 
     fn title(state: &Self) -> String {
-        let phase = visible(&state.host).label();
-        match state.taps {
-            0 => format!("Armada View - {phase}"),
-            1 => format!("Armada View - {phase} - 1 tap"),
-            n => format!("Armada View - {phase} - {n} taps"),
+        let phase = visible(&state.host);
+        if phase == VisiblePhase::Presenting {
+            format!("Armada View - {}", state.artwork.title_suffix())
+        } else {
+            format!("Armada View - {}", phase.label())
         }
     }
 
     fn update(state: &mut Self, message: Message) {
         match message {
             Message::Poll => state.refresh(),
-            Message::Input(event) if is_tap(&event) => {
-                state.taps = state.taps.saturating_add(1);
-            }
-            Message::Input(_) => {}
         }
     }
 
     fn view(state: &Self) -> Element<Message> {
-        let taps = match state.taps {
-            0 => "Taps: 0".to_string(),
-            1 => "Taps: 1".to_string(),
-            n => format!("Taps: {n}"),
-        };
-        container(
-            column![
-                text(visible(&state.host).label()).size(48),
-                text(detail(&state.host)).size(24),
-                text(taps).size(24),
-            ]
-            .spacing(16),
-        )
-        .padding(32)
-        .width(Fill)
-        .height(Fill)
-        .into()
+        let phase = visible(&state.host);
+        if phase != VisiblePhase::Presenting {
+            return quiet(phase.label());
+        }
+        match &state.artwork {
+            ArtworkScreen::NoGame => quiet("No game selected"),
+            ArtworkScreen::MissingArt { id, name } => missing(caption(id, name)),
+            ArtworkScreen::Shown { id, name } => {
+                let label = caption(id, name);
+                match &state.hero {
+                    Some(path) => hero(path, label),
+                    None => name_only(label),
+                }
+            }
+        }
     }
 
     fn subscription(_state: &Self) -> Subscription<Message> {
-        Subscription::batch([
-            iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll),
-            event::listen().map(Message::Input),
-        ])
+        iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll)
     }
 
     fn refresh(&mut self) {
-        match load(&self.paths) {
-            Ok(host) => {
-                self.host = host;
-                self.last_error = None;
+        let host = load_host(&self.paths);
+        let library = load_library(&self.paths);
+        let mut errors = Vec::new();
+        match host {
+            Ok(host) => self.host = host,
+            Err(err) => errors.push(err),
+        }
+        match library {
+            Ok(frame) => {
+                self.artwork = frame.screen;
+                self.hero = frame.hero;
             }
-            Err(err) => {
-                if self.last_error.as_deref() != Some(err.as_str()) {
-                    eprintln!("armada-view: {err}");
-                    self.last_error = Some(err);
-                }
-            }
+            Err(err) => errors.push(err),
+        }
+        if errors.is_empty() {
+            self.last_error = None;
+        } else {
+            self.note_error(errors.join("; "));
+        }
+    }
+
+    fn note_error(&mut self, err: String) {
+        if self.last_error.as_deref() != Some(err.as_str()) {
+            eprintln!("armada-view: {err}");
+            self.last_error = Some(err);
         }
     }
 }
@@ -117,28 +136,152 @@ impl Shell {
 #[derive(Debug, Clone)]
 enum Message {
     Poll,
-    Input(Event),
 }
 
-fn is_tap(event: &Event) -> bool {
-    matches!(
-        event,
-        Event::Mouse(iced::mouse::Event::ButtonPressed(iced::mouse::Button::Left))
-            | Event::Touch(iced::touch::Event::FingerPressed { .. })
-    )
+fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
+    container(text(label).size(40).color(secondary_ink()))
+        .center(Fill)
+        .style(field_style)
+        .into()
 }
 
-fn load(paths: &Paths) -> Result<armada_view_core::Host, String> {
+fn name_only<'a>(label: String) -> Element<'a, Message> {
+    container(text(label).size(40).color(Color::WHITE))
+        .center(Fill)
+        .style(field_style)
+        .into()
+}
+
+fn missing<'a>(label: String) -> Element<'a, Message> {
+    let body = column![
+        text(label).size(40).color(Color::WHITE),
+        text("Artwork unavailable").size(24).color(secondary_ink()),
+    ]
+    .spacing(12)
+    .align_x(Horizontal::Center);
+    container(body).center(Fill).style(field_style).into()
+}
+
+fn hero<'a>(path: &'a Path, label: String) -> Element<'a, Message> {
+    let picture = image::Image::new(image::Handle::from_path(path))
+        .content_fit(ContentFit::Cover)
+        .width(Fill)
+        .height(Fill);
+    let bar = container(text(label).size(40).color(Color::WHITE))
+        .padding([18, 28])
+        .width(Fill)
+        .style(field_style);
+    let caption = container(bar)
+        .width(Fill)
+        .height(Fill)
+        .align_y(Vertical::Bottom)
+        .style(clear_style);
+    stack![picture, caption].width(Fill).height(Fill).into()
+}
+
+fn caption(id: &AppId, name: &Option<GameName>) -> String {
+    match name {
+        Some(name) => name.as_str().to_string(),
+        None => id.to_string(),
+    }
+}
+
+fn field() -> Color {
+    Color::from_rgb8(0x0e, 0x14, 0x1b)
+}
+
+fn secondary_ink() -> Color {
+    Color::from_rgb8(0x8f, 0x98, 0xa0)
+}
+
+fn field_style(_theme: &Theme) -> container::Style {
+    container::Style {
+        background: Some(Background::Color(field())),
+        ..container::Style::default()
+    }
+}
+
+fn clear_style(_theme: &Theme) -> container::Style {
+    container::Style::default()
+}
+
+fn load_host(paths: &Paths) -> Result<Host, String> {
     let device = read_device_env(&paths.device_env)?;
-    let bottom = read_optional(&paths.runtime.join(BOTTOM_ENV_FILE))?;
-    let feed = read_optional(&paths.runtime.join(FEED_FILE))?;
+    let bottom = read_text(&paths.runtime.join(BOTTOM_ENV_FILE))?;
+    let feed = read_text(&paths.runtime.join(FEED_FILE))?;
     observe(&device, bottom.as_deref(), feed.as_deref()).map_err(|err| format!("{err:?}"))
+}
+
+fn load_library(paths: &Paths) -> Result<LibraryFrame, String> {
+    let selection = read_selection(paths)?;
+    let selection = fill_name(paths, selection)?;
+    let hero = hero_path(&paths.steam_root, &selection)?;
+    let art = if hero.is_some() {
+        ArtPresence::Present
+    } else {
+        ArtPresence::Absent
+    };
+    Ok(LibraryFrame {
+        screen: artwork_screen(selection, art),
+        hero,
+    })
+}
+
+fn read_selection(paths: &Paths) -> Result<Selection, String> {
+    if let Some(path) = &paths.selection {
+        return match read_text(path)? {
+            Some(text) => parse_selection(&text).map_err(|err| format!("selection: {err:?}")),
+            None => Ok(Selection::None),
+        };
+    }
+    let path = paths.steam_root.join("registry.vdf");
+    match read_text(&path)? {
+        Some(text) => parse_running_app(&text).map_err(|err| format!("registry: {err:?}")),
+        None => Ok(Selection::None),
+    }
+}
+
+fn fill_name(paths: &Paths, selection: Selection) -> Result<Selection, String> {
+    let Selection::App { id, name: None } = selection else {
+        return Ok(selection);
+    };
+    let path = paths
+        .steam_root
+        .join(format!("steamapps/appmanifest_{id}.acf"));
+    match read_text(&path)? {
+        Some(text) => Ok(Selection::App {
+            id,
+            name: parse_manifest_name(&text),
+        }),
+        None => Ok(Selection::App { id, name: None }),
+    }
+}
+
+fn hero_path(steam_root: &Path, selection: &Selection) -> Result<Option<PathBuf>, String> {
+    let Selection::App { id, .. } = selection else {
+        return Ok(None);
+    };
+    let id = id.to_string();
+    let candidates = [
+        steam_root.join(format!("appcache/librarycache/{id}/library_hero.jpg")),
+        steam_root.join(format!("appcache/librarycache/{id}/library_hero.png")),
+        steam_root.join(format!("appcache/librarycache/{id}_library_hero.jpg")),
+    ];
+    for path in candidates {
+        match path.metadata() {
+            Ok(meta) if meta.is_file() => return Ok(Some(path)),
+            Ok(_) => continue,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(format!("reading {}: {err}", path.display())),
+        }
+    }
+    Ok(None)
 }
 
 fn read_device_env(source: &DeviceEnv) -> Result<String, String> {
     match source {
         DeviceEnv::File(path) => {
-            fs::read_to_string(path).map_err(|err| format!("reading {}: {err}", path.display()))
+            read_text(path)?.ok_or_else(|| format!("reading {}: not found", path.display()))
         }
         DeviceEnv::ArmadaCommand => {
             let output = std::process::Command::new("/usr/libexec/armada/device-env")
@@ -153,7 +296,7 @@ fn read_device_env(source: &DeviceEnv) -> Result<String, String> {
     }
 }
 
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+fn read_text(path: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -171,9 +314,23 @@ impl Paths {
             Some(path) => DeviceEnv::File(PathBuf::from(path)),
             None => DeviceEnv::ArmadaCommand,
         };
+        let selection = std::env::var_os("ARMADA_VIEW_SELECTION").map(PathBuf::from);
+        let steam_root = std::env::var_os("ARMADA_VIEW_STEAM_ROOT")
+            .or_else(|| std::env::var_os("STEAM_ROOT"))
+            .map(PathBuf::from)
+            .unwrap_or_else(default_steam_root);
         Self {
             device_env,
             runtime,
+            selection,
+            steam_root,
         }
     }
+}
+
+fn default_steam_root() -> PathBuf {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
+        .join(".local/share/Steam")
 }

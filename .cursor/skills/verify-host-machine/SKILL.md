@@ -5,7 +5,7 @@ description: "Exhaust armada-view's host state machine on the real reduce functi
 
 # Verify the host machine
 
-A wrong `BottomLost` transition leaves the panel saying `On bottom screen` after the bottom gamescope has gone. The window title follows `visible`, and `visible` follows the link. That is the user-visible failure.
+A wrong `BottomLost` transition leaves the panel presenting after the bottom gamescope has gone. `visible` follows the link. While that phase is presenting, the window title is the artwork suffix. Any other phase uses its phase label in the title.
 
 The property is: from a presenting host, `BottomLost` clears `presentation`, and applying any one host event a second time does not change the result of the first application.
 
