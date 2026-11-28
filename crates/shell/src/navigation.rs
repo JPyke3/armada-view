@@ -61,6 +61,10 @@ impl Navigation {
         }
     }
 
+    pub fn is_viewing(self, screen: Screen) -> bool {
+        matches!(self, Self::Viewing(current) if current == screen)
+    }
+
     pub fn update(&mut self, action: Action) {
         *self = match (*self, action) {
             (Self::Viewing(screen), Action::Open) => Self::Choosing(screen),

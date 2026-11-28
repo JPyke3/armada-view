@@ -22,6 +22,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y xvfb xdotool x11-apps imagemagick libxkbcommon-x11-0
       - name: Run the verification lever
         run: cargo xtask ci
+      - name: Upload Settings screenshots
+        if: '!cancelled()'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: settings-screenshots
+          path: target/verify-evidence/settings/*.png
 
   packages:
     name: Build ARM64 packages

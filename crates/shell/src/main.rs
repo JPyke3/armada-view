@@ -12,6 +12,7 @@ mod logo;
 mod navigation;
 mod performance;
 mod screens;
+mod settings;
 mod style;
 
 use armada_view_core::{
@@ -31,8 +32,10 @@ use idle::Idle;
 use logo::LogoCache;
 use navigation::{Action, Navigation, Screen};
 use performance::Performance;
+use settings::Settings;
 use std::fs;
 use std::io;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -63,6 +66,9 @@ struct Shell {
     hero: Option<PathBuf>,
     logo: LogoCache,
     idle: Idle,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    settings_error: Option<&'static str>,
     navigation: Navigation,
     apps: Option<Vec<apps::AppTile>>,
     performance: Performance,
@@ -92,12 +98,24 @@ struct LibraryFrame {
 
 impl Shell {
     fn boot(window_size: iced::Size) -> (Self, Task<Message>) {
+        let settings_path = Settings::path();
+        let (settings, settings_error) = match settings_path.as_deref().map(Settings::load) {
+            Some(Ok(Some(settings))) => (settings, None),
+            Some(Err(err)) => {
+                eprintln!("armada-view: reading settings: {err}");
+                (Settings::from_env(), Some("Could not read saved settings."))
+            }
+            _ => (Settings::from_env(), None),
+        };
         let mut shell = Self {
             host: Host::Unknown,
             artwork: ArtworkScreen::NoGame,
             hero: None,
             logo: LogoCache::default(),
-            idle: Idle::from_env(),
+            idle: Idle::new(Instant::now()),
+            settings,
+            settings_path,
+            settings_error,
             navigation: Navigation::default(),
             apps: None,
             performance: Performance::default(),
@@ -149,8 +167,36 @@ impl Shell {
                     );
                 }
             }
-            Message::Navigate(_) => {}
+            Message::SetAmbientTimeout(seconds)
+                if visible(&state.host) == VisiblePhase::Presenting
+                    && state.navigation.is_viewing(Screen::Settings)
+                    && !state.idle.is_ambient() =>
+            {
+                state.set_ambient_timeout(seconds);
+            }
+            Message::Navigate(_) | Message::SetAmbientTimeout(_) => {}
         }
+    }
+
+    fn set_ambient_timeout(&mut self, seconds: NonZeroU64) {
+        let mut settings = self.settings;
+        settings.ambient_seconds = seconds;
+        let result = self
+            .settings_path
+            .as_deref()
+            .ok_or_else(|| io::Error::other("no user configuration directory"))
+            .and_then(|path| settings.save(path));
+        self.settings_error = match result {
+            Ok(()) => {
+                self.settings = settings;
+                self.idle.interact(Instant::now());
+                None
+            }
+            Err(err) => {
+                eprintln!("armada-view: saving settings: {err}");
+                Some("Could not save the timeout. Try again.")
+            }
+        };
     }
 
     fn style(state: &Self, theme: &Theme) -> Appearance {
@@ -177,7 +223,12 @@ impl Shell {
             Screen::Game => state.game_view(),
             Screen::Apps => apps::view(state.apps.as_deref(), state.window_size.width),
             Screen::Performance => performance::performance(&state.performance, state.window_size),
-            Screen::Settings => screens::settings(host, state.window_size),
+            Screen::Settings => screens::settings(
+                host,
+                state.window_size,
+                state.settings.ambient_seconds,
+                state.settings_error,
+            ),
         };
         state.navigation.view(content, Message::Navigate)
     }
@@ -254,7 +305,8 @@ impl Shell {
         if showing_performance {
             self.idle.interact(now);
         } else {
-            self.idle.poll(now, previous, phase);
+            self.idle
+                .poll(now, previous, phase, self.settings.ambient_timeout());
         }
         self.performance.poll(now, showing_performance);
         if phase != VisiblePhase::Presenting || self.idle.is_ambient() {
@@ -275,6 +327,7 @@ enum Message {
     Poll,
     Activity,
     Navigate(Action),
+    SetAmbientTimeout(NonZeroU64),
     AppsLoaded(Vec<apps::AppTile>),
 }
 

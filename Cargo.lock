@@ -96,6 +96,8 @@ dependencies = [
  "freedesktop-icons",
  "iced",
  "image",
+ "serde",
+ "serde_json",
  "smithay-client-toolkit 0.19.2",
  "tokio",
 ]
