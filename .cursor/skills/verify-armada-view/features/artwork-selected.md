@@ -1,10 +1,11 @@
 # Selected game artwork
 
-The presenting panel shows the selected game's hero and name. The window title is the app id.
+The presenting panel shows the selected game's hero and cached logo. The game name appears when the logo is absent. The window title is the app id.
 
 ## Sub-features
 
-- `artwork-hero` fills the panel with the library hero and draws the game name on a dark bar.
+- `artwork-hero` fills the panel with the library hero.
+- `artwork-logo` shows the logo over the bottom scrim and uses the game name when the logo is absent.
 - `artwork-title` sets the window title to `Armada View - 570`.
 
 ## How to get to it (user POV)
@@ -21,8 +22,8 @@ Preconditions:
 - `ARMADA_VIEW_STEAM_ROOT` points at `steam` in the runtime directory, and that directory has no hero yet.
 
 - **Open the presenting panel with no game.** Launch the artwork-selected fixture. Run `cargo xtask launch --fixture artwork-selected` and `cargo xtask doctor`. The title is `Armada View - No game`.
-- **Select Dota 2.** Let the drive write the selection file and the hero. Run `cargo xtask drive artwork-selected`. The title becomes `Armada View - 570`.
-- **Proof.** Read `target/verify-evidence/artwork-selected/selected.title.txt` and `selected.png`. The title file is `Armada View - 570`. The png shows the hero and `Dota 2`.
+- **Select Dota 2.** Run `cargo xtask drive artwork-selected`. The drive writes the selection and the hero. The title becomes `Armada View - 570`. The drive then adds a fixture logo to the cache.
+- **Proof.** Read the captures in `target/verify-evidence/artwork-selected/`. `selected-without-logo.png` shows the hero and `Dota 2`. `selected.png` shows the hero and the fixture logo. Both title files read `Armada View - 570`.
 
 ## Gotchas
 

@@ -63,7 +63,7 @@ cargo xtask drive ambient-mode
 
 ## Evidence
 
-Each capture writes `<name>.title.txt`, `<name>.png`, and an `actions.log` line with the title and the png path. The png is the window, not the whole X server. Proof is the title file and the png together. The title file is the action result. A phase screen's png shows that phase label. Selected artwork shows the hero and the game name. Missing artwork shows the name and `Artwork unavailable`.
+Each capture writes `<name>.title.txt`, `<name>.png`, and an `actions.log` line with the title and the png path. The png is the window, not the whole X server. Proof is the title file and the png together. The title file is the action result. A phase screen's png shows that phase label. Selected artwork shows the hero and the cached logo, or the game name when the logo is absent. Missing artwork shows the name and `Artwork unavailable`.
 
 Mocks are the fixture files in the runtime directory. They stand in for Armada's device profile, the bottom-gamescope environment file, and the proposed power feed. The feed file is not written by Armada today. The shell keeps the last good snapshot when a read fails, so a proof that only checks the title after a partial write is invalid. The harness replaces files by rename.
 

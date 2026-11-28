@@ -96,7 +96,7 @@ fn capture_when(
 
 fn check_active(png: &Path) -> Result<(), String> {
     let moon = png_pixel(png, 620, 261)?;
-    let logo = png_pixel(png, 455, 560)?;
+    let logo = png_pixel(png, 93, 977)?;
     if near(moon, MOON) && near(logo, COLOR_LOGO_PIXEL) {
         Ok(())
     } else {
