@@ -53,7 +53,7 @@ fn capture_preview() -> Result<(), String> {
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
     let mut log = File::create(log_dir.join("preview.csv")).map_err(|err| err.to_string())?;
     write_trace(&mut log).map_err(|err| err.to_string())?;
-    click(THOR_BOTTOM_WIDTH - 286.0, THOR_BOTTOM_HEIGHT - 440.0)?;
+    click(THOR_BOTTOM_WIDTH - 286.0, THOR_BOTTOM_HEIGHT - 404.0)?;
     let title = expect_title(&stamp.display, "Armada View - Performance")?;
     let screenshot = evidence.join("performance.png");
     for retry in 0..8 {

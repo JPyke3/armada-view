@@ -65,7 +65,7 @@ Run `cargo xtask performance-preview` with Xvfb, xdotool, ImageMagick, and a Vul
 
 ## Ambient mode
 
-On Apps and Settings, after 60 seconds without input, the panel turns black and shows the selected game's Steam logo in very dark grayscale. If the game has no cached logo, the panel is entirely black. Touch the panel, move the pointer, or press a key in the window to restore the artwork.
+On Game, Apps, and Settings, after 60 seconds without input, the panel turns black and shows the selected game's Steam logo in very dark grayscale. If the game has no cached logo, the panel is entirely black. Touch the panel, move the pointer, or press a key in the window to restore the artwork.
 
 Set `ARMADA_VIEW_AMBIENT_SECONDS` to a positive whole number of seconds before launching Armada View to change the timeout.
 
