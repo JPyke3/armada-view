@@ -1,11 +1,11 @@
 # Shell phase
 
-Shell phase shows whether the bottom compositor is up. The panel reads `Waiting for bottom screen` until the bottom environment file appears, then `On bottom screen`.
+Shell phase shows whether the bottom compositor is up. The panel reads `Waiting for bottom screen` until the bottom environment file appears. It then reads `No game selected`, and the title is `Armada View - No game`.
 
 ## Sub-features
 
 - `phase-waiting` shows the waiting phase for a dual-screen device whose bottom compositor is down.
-- `phase-attach` shows the presenting phase after the bottom environment file appears, without counting a tap.
+- `phase-attach` shows the no-game screen after the bottom environment file appears.
 
 ## How to get to it (user POV)
 
@@ -20,11 +20,11 @@ Preconditions:
 - The runtime directory has no `armada-bottom-env` file before the drive.
 
 - **Open the waiting panel.** Launch the waiting fixture. Run `cargo xtask launch --fixture waiting` and `cargo xtask doctor`. The title is `Armada View - Waiting for bottom screen`.
-- **Attach the bottom compositor.** Let the drive publish the bottom environment. Run `cargo xtask drive shell-phase`. The title becomes `Armada View - On bottom screen` and does not contain `tap`.
-- **Proof.** Read `target/verify-evidence/shell-phase/before.title.txt`, `before.png`, `after.title.txt`, and `after.png`. The before pair shows `Waiting for bottom screen`. The after pair shows `On bottom screen` and `DSI-1 on gamescope-secondary`.
+- **Attach the bottom compositor.** Let the drive publish the bottom environment. Run `cargo xtask drive shell-phase`. The title becomes `Armada View - No game`.
+- **Proof.** Read `target/verify-evidence/shell-phase/before.title.txt`, `before.png`, `after.title.txt`, and `after.png`. The before pair shows `Waiting for bottom screen`. The after pair shows `No game selected` and the title `Armada View - No game`.
 
 ## Gotchas
 
-- Launch `presenting` and this drive fails closed, because the title is already `On bottom screen`.
-- The after screenshot must show `Taps: 0`. A tap means the drive clicked the panel.
-- The phase text is the proof. A screenshot of a dark window with the right title file is a failed capture.
+- Launch `presenting` and this drive fails closed, because the title is already `Armada View - No game`.
+- The before screenshot must show `Waiting for bottom screen`. A dark window with only the title file is a failed capture.
+- The after screenshot shows `No game selected` on the dark field. It does not show a hero.

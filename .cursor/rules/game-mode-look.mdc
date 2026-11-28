@@ -1,0 +1,16 @@
+---
+description: Armada View screens match Steam game-mode artwork, type, and color
+globs: crates/shell/**/*.rs
+alwaysApply: true
+---
+
+# Game mode look
+
+Armada View sits on the second screen during Steam game mode. Every screen should look like that mode, not like a desktop utility.
+
+- Ground the view in a dark field, `#0e141b`. Primary text is white. Secondary text is `#8f98a0`.
+- Show library artwork full-bleed. Prefer `library_hero` over a capsule or a header. Use cover crop. Put the game name in large type along the bottom.
+- Use the font already embedded by iced. Do not add a second typeface.
+- No game, missing art, and a known game are three different screens. Do not fake a title or a picture.
+- Motion is a change of the hero when the selected game changes. Do not add a spinner, a toast, or a debug counter.
+- Keep host status (waiting, suspended, screen off) as a quiet full-screen state in the same colors. Do not mix it into the hero.

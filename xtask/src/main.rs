@@ -4,7 +4,7 @@
 //! drives the iced window. The feature commands are the same ones the
 //! verification skill runs.
 
-use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE};
+use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
@@ -25,6 +25,7 @@ fn main() {
         Some("drive") => drive_arg(&mut args),
         Some("cleanup") => cleanup(),
         Some("verify") => verify_arg(&mut args),
+        Some("proof") => proof(),
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -42,13 +43,14 @@ fn print_usage() {
         "\
 cargo xtask ci
 cargo xtask host-check
-cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended>
+cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended|artwork-selected|artwork-missing>
 cargo xtask launch --hardware
 cargo xtask doctor
-cargo xtask drive <shell-phase|shell-tap|shell-power>
+cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing>
 cargo xtask cleanup
-cargo xtask verify --feature <shell-phase|shell-tap|shell-power>
-cargo xtask verify --all"
+cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing>
+cargo xtask verify --all
+cargo xtask proof"
     );
 }
 
@@ -65,8 +67,9 @@ fn ci() -> Result<(), String> {
     cargo(&["test", "--workspace"])?;
     host_check()?;
     verify("shell-phase")?;
-    verify("shell-tap")?;
     verify("shell-power")?;
+    verify("artwork-selected")?;
+    verify("artwork-missing")?;
     Ok(())
 }
 
@@ -161,8 +164,9 @@ fn verify_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
     match args.next().as_deref() {
         Some("--all") => {
             verify("shell-phase")?;
-            verify("shell-tap")?;
             verify("shell-power")?;
+            verify("artwork-selected")?;
+            verify("artwork-missing")?;
             Ok(())
         }
         Some("--feature") => {
@@ -214,7 +218,14 @@ fn launch(fixture: &str) -> Result<(), String> {
     let display = format!(":{display_num}");
     let xvfb_log = fs::File::create(runtime.join("xvfb.log")).map_err(|err| err.to_string())?;
     let xvfb = Command::new("Xvfb")
-        .args([&display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+        .args([
+            &display,
+            "-screen",
+            "0",
+            &format!("{THOR_BOTTOM_WIDTH}x{THOR_BOTTOM_HEIGHT}x24"),
+            "-nolisten",
+            "tcp",
+        ])
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             xvfb_log.try_clone().map_err(|err| err.to_string())?,
@@ -227,20 +238,29 @@ fn launch(fixture: &str) -> Result<(), String> {
         return Err(err);
     }
 
+    let steam_root = runtime.join("steam");
+    fs::create_dir_all(&steam_root).map_err(|err| err.to_string())?;
     let shell_log = fs::File::create(runtime.join("shell.log")).map_err(|err| err.to_string())?;
     let binary = root()?.join("target/debug/armada-view");
-    let child = Command::new(&binary)
+    let mut command = Command::new(&binary);
+    command
         .env("DISPLAY", &display)
         .env("XDG_RUNTIME_DIR", &runtime)
         .env("ARMADA_VIEW_RUNTIME_DIR", &runtime)
         .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
+        .env("ARMADA_VIEW_STEAM_ROOT", &steam_root)
         .env("WINIT_UNIX_BACKEND", "x11")
         .env_remove("WAYLAND_DISPLAY")
+        .env_remove("ARMADA_VIEW_SELECTION")
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             shell_log.try_clone().map_err(|err| err.to_string())?,
         ))
-        .stderr(Stdio::from(shell_log))
+        .stderr(Stdio::from(shell_log));
+    if matches!(fixture, "artwork-selected" | "artwork-missing") {
+        command.env("ARMADA_VIEW_SELECTION", runtime.join("selection"));
+    }
+    let child = command
         .spawn()
         .map_err(|err| format!("starting armada-view: {err}"))?;
 
@@ -325,62 +345,338 @@ fn drive(feature: &str) -> Result<(), String> {
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
     match feature {
         "shell-phase" => drive_phase(&stamp, &evidence),
-        "shell-tap" => drive_tap(&stamp, &evidence),
         "shell-power" => drive_power(&stamp, &evidence),
+        "artwork-selected" => drive_artwork_selected(&stamp, &evidence),
+        "artwork-missing" => drive_artwork_missing(&stamp, &evidence),
         other => Err(format!("unknown feature {other}")),
     }
 }
 
 fn drive_phase(stamp: &Instance, evidence: &Path) -> Result<(), String> {
-    let before = wait_title(&stamp.display, "Waiting for bottom screen")?;
+    let before = expect_title(&stamp.display, "Armada View - Waiting for bottom screen")?;
     capture(stamp, evidence, "before", &before)?;
     write_atomic(&stamp.runtime_dir.join(BOTTOM_ENV_FILE), &bottom_env())?;
-    let after = wait_title(&stamp.display, "On bottom screen")?;
-    if after.contains("tap") {
-        return Err(format!(
-            "attaching the bottom screen counted a tap: {after}"
-        ));
-    }
+    let after = expect_title(&stamp.display, "Armada View - No game")?;
     capture(stamp, evidence, "after", &after)?;
     println!("shell-phase ok");
     Ok(())
 }
 
-fn drive_tap(stamp: &Instance, evidence: &Path) -> Result<(), String> {
-    let before = wait_title(&stamp.display, "On bottom screen")?;
-    if before.contains("tap") {
-        return Err(format!("tap count was not zero before the click: {before}"));
-    }
-    click_center(&stamp.display)?;
-    let after = wait_title(&stamp.display, "1 tap")?;
-    if !after.contains("On bottom screen") {
-        return Err(format!("tap changed the phase: {after}"));
-    }
-    capture(stamp, evidence, "tapped", &after)?;
-    println!("shell-tap ok");
-    Ok(())
-}
-
 fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
-    let before = wait_title(&stamp.display, "On bottom screen")?;
+    let before = expect_title(&stamp.display, "Armada View - No game")?;
     capture(stamp, evidence, "awake", &before)?;
     write_atomic(
         &stamp.runtime_dir.join(FEED_FILE),
         "output=on\nsystem=suspended\n",
     )?;
-    let suspended = wait_title(&stamp.display, "Suspended")?;
+    let suspended = expect_title(&stamp.display, "Armada View - Suspended")?;
     capture(stamp, evidence, "suspended", &suspended)?;
     write_atomic(
         &stamp.runtime_dir.join(FEED_FILE),
         "output=on\nsystem=awake\n",
     )?;
-    let resumed = wait_title(&stamp.display, "On bottom screen")?;
-    if resumed.contains("Suspended") {
-        return Err(format!("resume left the suspended title: {resumed}"));
-    }
+    let resumed = expect_title(&stamp.display, "Armada View - No game")?;
     capture(stamp, evidence, "resumed", &resumed)?;
     println!("shell-power ok");
     Ok(())
+}
+
+fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    let hero = stamp
+        .runtime_dir
+        .join("steam/appcache/librarycache/570/library_hero.png");
+    write_bytes(&hero, HERO_PNG)?;
+    write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
+    let title = expect_title(&stamp.display, "Armada View - 570")?;
+    wait_for_hero(stamp, evidence, &title)?;
+    println!("artwork-selected ok");
+    Ok(())
+}
+
+fn wait_for_field(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    title: &str,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join(format!("{name}.png"));
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(4) {
+        capture(stamp, evidence, name, title)?;
+        let pixel = png_pixel(&png, 40, 40)?;
+        if near(pixel, [0x0e, 0x14, 0x1b]) {
+            return Ok(());
+        }
+        last = format!("{pixel:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "{name} screenshot was not the game-mode field ({last})"
+    ))
+}
+
+fn wait_for_hero(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join("selected.png");
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(15) {
+        capture(stamp, evidence, "selected", title)?;
+        let sky = png_pixel(&png, 620, 70)?;
+        let moon = png_pixel(&png, 620, 261)?;
+        let mean = png_mean(&png)?;
+        let size = png_size(&png)?;
+        // The title can change a frame before the hero is on screen. A field-colored
+        // sample with a low mean is still the previous screen.
+        if near(sky, SKY) && near(moon, MOON) && mean > 0.2 && size == thor_bottom_px() {
+            return Ok(());
+        }
+        last = format!("size {size:?} mean {mean:.3} sky {sky:?} moon {moon:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "selected screenshot did not show the hero sky and moon ({last})"
+    ))
+}
+
+const SKY: [u8; 3] = [0x21, 0x30, 0x4c];
+const MOON: [u8; 3] = [0xf7, 0xf3, 0xea];
+const FIELD: [u8; 3] = [0x0e, 0x14, 0x1b];
+
+fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join("missing.png");
+    let selected = evidence.join("selected.png");
+    let mut last = String::from("no capture");
+    while start.elapsed() < Duration::from_secs(4) {
+        capture(stamp, evidence, "missing", title)?;
+        let corner = png_pixel(&png, 40, 40)?;
+        let moon = png_pixel(&png, 620, 261)?;
+        let mean = png_mean(&png)?;
+        let size = png_size(&png)?;
+        let same = selected.exists() && same_bytes(&png, &selected)?;
+        if near(corner, FIELD)
+            && !near(moon, MOON)
+            && mean < 0.12
+            && !same
+            && size == thor_bottom_px()
+        {
+            return Ok(());
+        }
+        last = format!(
+            "size {size:?} mean {mean:.3} corner {corner:?} moon {moon:?} same_as_selected {same}"
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!(
+        "missing-art screenshot still showed the hero ({last})"
+    ))
+}
+
+fn assert_distinct(paths: &[PathBuf]) -> Result<(), String> {
+    for (index, left) in paths.iter().enumerate() {
+        for right in paths.iter().skip(index + 1) {
+            if same_bytes(left, right)? {
+                return Err(format!(
+                    "{} and {} are the same capture",
+                    left.display(),
+                    right.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn same_bytes(left: &Path, right: &Path) -> Result<bool, String> {
+    let left = fs::read(left).map_err(|err| format!("{}: {err}", left.display()))?;
+    let right = fs::read(right).map_err(|err| format!("{}: {err}", right.display()))?;
+    Ok(left == right)
+}
+
+fn near(actual: [u8; 3], expected: [u8; 3]) -> bool {
+    actual
+        .iter()
+        .zip(expected)
+        .all(|(got, want)| got.abs_diff(want) <= 12)
+}
+
+fn thor_bottom_px() -> (u32, u32) {
+    (THOR_BOTTOM_WIDTH as u32, THOR_BOTTOM_HEIGHT as u32)
+}
+
+fn png_size(path: &Path) -> Result<(u32, u32), String> {
+    let output = Command::new("convert")
+        .arg(path)
+        .args(["-format", "%w %h", "info:"])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert size failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut parts = text.split_whitespace();
+    let width = parts
+        .next()
+        .ok_or("convert size missing width")?
+        .parse()
+        .map_err(|_| format!("convert size {text}"))?;
+    let height = parts
+        .next()
+        .ok_or("convert size missing height")?
+        .parse()
+        .map_err(|_| format!("convert size {text}"))?;
+    Ok((width, height))
+}
+
+fn png_mean(path: &Path) -> Result<f32, String> {
+    // `%[fx:mean]` averages alpha too. An opaque dark frame then looks like 0.31,
+    // the same ballpark as the hero. Drop alpha and average the color channels.
+    let output = Command::new("convert")
+        .arg(path)
+        .args(["-alpha", "off", "-format", "%[fx:mean]", "info:"])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert mean failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .map_err(|_| format!("convert mean {}", String::from_utf8_lossy(&output.stdout)))
+}
+
+fn png_pixel(path: &Path, x: u32, y: u32) -> Result<[u8; 3], String> {
+    let output = Command::new("convert")
+        .arg(path)
+        .args(["-format", &format!("%[hex:p{{{x},{y}}}]"), "info:"])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "convert failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let text = text.trim();
+    if text.len() < 6 {
+        return Err(format!("convert pixel {text:?} is too short"));
+    }
+    let channel = |range: std::ops::Range<usize>| {
+        u8::from_str_radix(&text[range], 16).map_err(|_| format!("convert pixel {text}"))
+    };
+    Ok([channel(0..2)?, channel(2..4)?, channel(4..6)?])
+}
+
+fn proof() -> Result<(), String> {
+    let artifacts = PathBuf::from("/opt/cursor/artifacts");
+    fs::create_dir_all(&artifacts).map_err(|err| err.to_string())?;
+    let ran = (|| {
+        launch("artwork-selected")?;
+        let stamp = read_stamp()?.ok_or("proof launch left no stamp")?;
+        let evidence = root()?.join("target/verify-evidence/proof");
+        fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
+        let none = expect_title(&stamp.display, "Armada View - No game")?;
+        wait_for_field(&stamp, &evidence, "no-game", &none)?;
+        let video = artifacts.join("selection-change.mp4");
+        let video_arg = video.to_string_lossy().into_owned();
+        let mut ffmpeg = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "x11grab",
+                "-framerate",
+                "10",
+                "-video_size",
+                &format!("{THOR_BOTTOM_WIDTH}x{THOR_BOTTOM_HEIGHT}"),
+                "-i",
+                &stamp.display,
+                "-pix_fmt",
+                "yuv420p",
+                &video_arg,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(
+                fs::File::create(evidence.join("ffmpeg.log")).map_err(|err| err.to_string())?,
+            ))
+            .spawn()
+            .map_err(|err| format!("ffmpeg: {err}"))?;
+        thread::sleep(Duration::from_millis(600));
+        let hero = stamp
+            .runtime_dir
+            .join("steam/appcache/librarycache/570/library_hero.png");
+        write_bytes(&hero, HERO_PNG)?;
+        write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
+        let selected = expect_title(&stamp.display, "Armada View - 570")?;
+        wait_for_hero(&stamp, &evidence, &selected)?;
+        thread::sleep(Duration::from_millis(900));
+        write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
+        let missing = expect_title(&stamp.display, "Armada View - 730 no art")?;
+        wait_for_missing(&stamp, &evidence, &missing)?;
+        thread::sleep(Duration::from_millis(900));
+        let _ = Command::new("kill")
+            .args(["-INT", &ffmpeg.id().to_string()])
+            .status();
+        let _ = ffmpeg.wait();
+        copy_proof(
+            &evidence.join("no-game.png"),
+            &artifacts.join("no-game.png"),
+        )?;
+        copy_proof(
+            &evidence.join("selected.png"),
+            &artifacts.join("selected-game.png"),
+        )?;
+        copy_proof(
+            &evidence.join("missing.png"),
+            &artifacts.join("missing-art.png"),
+        )?;
+        assert_distinct(&[
+            evidence.join("no-game.png"),
+            evidence.join("selected.png"),
+            evidence.join("missing.png"),
+        ])?;
+        let meta = fs::metadata(&video).map_err(|err| err.to_string())?;
+        if meta.len() < 1024 {
+            return Err(format!("video is only {} bytes", meta.len()));
+        }
+        println!("proof ok {}", video.display());
+        Ok(())
+    })();
+    let cleaned = cleanup();
+    match (ran, cleaned) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(()), Err(err)) => Err(err),
+        (Err(err), Err(cleanup_err)) => Err(format!("{err}; cleanup: {cleanup_err}")),
+    }
+}
+
+fn copy_proof(from: &Path, to: &Path) -> Result<(), String> {
+    fs::copy(from, to).map_err(|err| format!("copy {}: {err}", from.display()))?;
+    Ok(())
+}
+
+fn drive_artwork_missing(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
+    let title = expect_title(&stamp.display, "Armada View - 730 no art")?;
+    wait_for_missing(stamp, evidence, &title)?;
+    println!("artwork-missing ok");
+    Ok(())
+}
+
+fn write_selection(runtime: &Path, appid: u32, name: &str) -> Result<(), String> {
+    write_atomic(
+        &runtime.join("selection"),
+        &format!("appid={appid}\nname={name}\n"),
+    )
 }
 
 fn cleanup() -> Result<(), String> {
@@ -412,7 +708,7 @@ fn capture(stamp: &Instance, evidence: &Path, name: &str, title: &str) -> Result
     }
     let output = Command::new("import")
         .env("DISPLAY", &stamp.display)
-        .args(["-window", &window, &png.to_string_lossy()])
+        .args(["-window", &window, &format!("png32:{}", png.display())])
         .output()
         .map_err(|err| format!("import: {err}"))?;
     if !output.status.success() {
@@ -434,37 +730,19 @@ fn capture(stamp: &Instance, evidence: &Path, name: &str, title: &str) -> Result
     Ok(())
 }
 
-fn click_center(display: &str) -> Result<(), String> {
-    let window = window_id(display)?;
-    let geometry = xdotool(display, &["getwindowgeometry", "--shell", &window])?;
-    let width = geometry_value(&geometry, "WIDTH")?;
-    let height = geometry_value(&geometry, "HEIGHT")?;
-    let origin_x = geometry_value(&geometry, "X")?;
-    let origin_y = geometry_value(&geometry, "Y")?;
-    let x = origin_x + width / 2;
-    let y = origin_y + height / 2;
-    // Xvfb has no window manager, so _NET_ACTIVE_WINDOW activation fails.
-    // A root-coordinate click goes through XTEST and lands on the window.
-    xdotool(
-        display,
-        &[
-            "mousemove",
-            "--sync",
-            &x.to_string(),
-            &y.to_string(),
-            "click",
-            "1",
-        ],
-    )?;
-    Ok(())
-}
-
-fn geometry_value(text: &str, key: &str) -> Result<u32, String> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(&format!("{key}=")))
-        .ok_or_else(|| format!("geometry missing {key}"))?
-        .parse()
-        .map_err(|_| format!("geometry {key} is not a number"))
+fn expect_title(display: &str, expected: &str) -> Result<String, String> {
+    let start = Instant::now();
+    let mut last = String::from("<no window>");
+    while start.elapsed() < Duration::from_secs(8) {
+        if let Ok(title) = current_title(display) {
+            if title == expected {
+                return Ok(title);
+            }
+            last = title;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("title {last:?} never became {expected:?}"))
 }
 
 fn wait_title(display: &str, needle: &str) -> Result<String, String> {
@@ -524,12 +802,16 @@ fn xdotool(display: &str, args: &[&str]) -> Result<String, String> {
 
 fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
     let device = match fixture {
-        "waiting" | "presenting" | "dark" | "suspended" => thor_device(),
+        "waiting" | "presenting" | "dark" | "suspended" | "artwork-selected"
+        | "artwork-missing" => thor_device(),
         "absent" => odin_device(),
         other => return Err(format!("unknown fixture {other}")),
     };
     write_atomic(&runtime.join("device-env"), &device)?;
-    if matches!(fixture, "presenting" | "dark" | "suspended") {
+    if matches!(
+        fixture,
+        "presenting" | "dark" | "suspended" | "artwork-selected" | "artwork-missing"
+    ) {
         write_atomic(&runtime.join(BOTTOM_ENV_FILE), &bottom_env())?;
     }
     if fixture == "dark" {
@@ -544,7 +826,9 @@ fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
 fn fixture_for(feature: &str) -> Result<&'static str, String> {
     Ok(match feature {
         "shell-phase" => "waiting",
-        "shell-tap" | "shell-power" => "presenting",
+        "shell-power" => "presenting",
+        "artwork-selected" => "artwork-selected",
+        "artwork-missing" => "artwork-missing",
         other => return Err(format!("unknown feature {other}")),
     })
 }
@@ -552,7 +836,7 @@ fn fixture_for(feature: &str) -> Result<&'static str, String> {
 fn fixture_label(fixture: &str) -> Result<&'static str, String> {
     Ok(match fixture {
         "waiting" => "Waiting for bottom screen",
-        "presenting" => "On bottom screen",
+        "presenting" | "artwork-selected" | "artwork-missing" => "No game",
         "absent" => "No second screen",
         "dark" => "Bottom screen off",
         "suspended" => "Suspended",
@@ -603,10 +887,19 @@ fn bash_q(value: &str) -> String {
 }
 
 fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+    write_bytes(path, body.as_bytes())
+}
+
+fn write_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
     let tmp = path.with_extension("new");
     fs::write(&tmp, body).map_err(|err| err.to_string())?;
     fs::rename(&tmp, path).map_err(|err| err.to_string())
 }
+
+const HERO_PNG: &[u8] = include_bytes!("hero.png");
 
 fn wait_for_display(number: u32) -> Result<(), String> {
     let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
@@ -631,7 +924,7 @@ fn free_display() -> Result<u32, String> {
 }
 
 fn require_tools() -> Result<(), String> {
-    for tool in ["bash", "Xvfb", "xdotool", "import"] {
+    for tool in ["bash", "Xvfb", "xdotool", "import", "convert"] {
         let status = Command::new("bash")
             .args(["-c", "command -v \"$1\" >/dev/null", "bash", tool])
             .status()
