@@ -128,10 +128,10 @@ impl Shell {
             ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
-                match &state.hero {
-                    Some(path) => hero(path, label),
-                    None => name_only(label, logo.is_some()),
+                if let Some(path) = &state.hero {
+                    return hero(path, label, logo.map(|logo| &logo.active));
                 }
+                name_only(label, logo.is_some())
             }
         };
         if let Some(logo) = logo {
@@ -248,12 +248,21 @@ fn centered_logo<'a>(handle: &image::Handle) -> Element<'a, Message> {
     .into()
 }
 
-fn hero<'a>(path: &'a Path, label: String) -> Element<'a, Message> {
+fn hero<'a>(path: &'a Path, label: String, logo: Option<&image::Handle>) -> Element<'a, Message> {
     let picture = image::Image::new(image::Handle::from_path(path))
         .content_fit(ContentFit::Cover)
         .width(Fill)
         .height(Fill);
-    let caption = container(text(label).size(64).color(Color::WHITE))
+    let title: Element<'_, Message> = match logo {
+        Some(handle) => {
+            container(image::Image::new(handle.clone()).content_fit(ContentFit::Contain))
+                .max_width(360)
+                .max_height(144)
+                .into()
+        }
+        None => text(label).size(64).color(Color::WHITE).into(),
+    };
+    let caption = container(title)
         .width(Fill)
         .height(Fill)
         .padding([56, 48])

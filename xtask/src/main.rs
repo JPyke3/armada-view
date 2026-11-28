@@ -398,13 +398,13 @@ fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
 }
 
 fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), String> {
-    let hero = stamp
-        .runtime_dir
-        .join("steam/appcache/librarycache/570/library_hero.png");
-    write_bytes(&hero, HERO_PNG)?;
+    let cache = stamp.runtime_dir.join("steam/appcache/librarycache/570");
+    write_bytes(&cache.join("library_hero.png"), HERO_PNG)?;
     write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
     let title = expect_title(&stamp.display, "Armada View - 570")?;
-    wait_for_hero(stamp, evidence, &title)?;
+    wait_for_hero(stamp, evidence, "selected-without-logo", &title, false)?;
+    write_bytes(&cache.join("logo.png"), LOGO_PNG)?;
+    wait_for_hero(stamp, evidence, "selected", &title, true)?;
     println!("artwork-selected ok");
     Ok(())
 }
@@ -432,31 +432,42 @@ fn wait_for_field(
     ))
 }
 
-fn wait_for_hero(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
+fn wait_for_hero(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    title: &str,
+    show_logo: bool,
+) -> Result<(), String> {
     let start = Instant::now();
-    let png = evidence.join("selected.png");
+    let png = evidence.join(format!("{name}.png"));
     let mut last = String::from("no capture");
     while start.elapsed() < Duration::from_secs(15) {
-        capture(stamp, evidence, "selected", title)?;
+        capture(stamp, evidence, name, title)?;
         let sky = png_pixel(&png, 620, 70)?;
         let moon = png_pixel(&png, 620, 261)?;
+        let logo = png_pixel(&png, 185, 970)?;
         let mean = png_mean(&png)?;
         let size = png_size(&png)?;
-        // The title can change a frame before the hero is on screen. A field-colored
-        // sample with a low mean is still the previous screen.
-        if near(sky, SKY) && near(moon, MOON) && mean > 0.2 && size == thor_bottom_px() {
+        if near(sky, SKY)
+            && near(moon, MOON)
+            && near(logo, LOGO_COLOR) == show_logo
+            && mean > 0.2
+            && size == thor_bottom_px()
+        {
             return Ok(());
         }
-        last = format!("size {size:?} mean {mean:.3} sky {sky:?} moon {moon:?}");
+        last = format!("size {size:?} mean {mean:.3} sky {sky:?} moon {moon:?} logo {logo:?}");
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
-        "selected screenshot did not show the hero sky and moon ({last})"
+        "{name} screenshot did not match the hero with logo={show_logo} ({last})"
     ))
 }
 
 const SKY: [u8; 3] = [0x21, 0x30, 0x4c];
 const MOON: [u8; 3] = [0xf7, 0xf3, 0xea];
+const LOGO_COLOR: [u8; 3] = [0xf8, 0x37, 0xab];
 const FIELD: [u8; 3] = [0x0e, 0x14, 0x1b];
 
 fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
@@ -626,13 +637,7 @@ fn proof() -> Result<(), String> {
             .spawn()
             .map_err(|err| format!("ffmpeg: {err}"))?;
         thread::sleep(Duration::from_millis(600));
-        let hero = stamp
-            .runtime_dir
-            .join("steam/appcache/librarycache/570/library_hero.png");
-        write_bytes(&hero, HERO_PNG)?;
-        write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
-        let selected = expect_title(&stamp.display, "Armada View - 570")?;
-        wait_for_hero(&stamp, &evidence, &selected)?;
+        drive_artwork_selected(&stamp, &evidence)?;
         thread::sleep(Duration::from_millis(900));
         write_selection(&stamp.runtime_dir, 730, "Counter-Strike 2")?;
         let missing = expect_title(&stamp.display, "Armada View - 730 no art")?;
@@ -922,6 +927,7 @@ fn write_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
 }
 
 const HERO_PNG: &[u8] = include_bytes!("hero.png");
+const LOGO_PNG: &[u8] = include_bytes!("logo.png");
 
 fn wait_for_display(number: u32) -> Result<(), String> {
     let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
