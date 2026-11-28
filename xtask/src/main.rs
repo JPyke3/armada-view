@@ -86,19 +86,62 @@ fn launch_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
     }
 }
 
-/// Device launch. CI does not call this. `armada-launch-bottom` is not in
-/// JPyke3/armada, so this refuses instead of inventing that command or calling
-/// `armada-run-bottom` under the other name.
+/// Device launch. CI does not call this.
+///
+/// `system_files/usr/bin/armada-run-bottom` is the client launcher. Usage is
+/// `armada-run-bottom [--defaults] -- <command>`. `--defaults` is the Plasma
+/// environment, so the view is started without it. The script sources
+/// `$XDG_RUNTIME_DIR/armada-bottom-env` and execs the command.
 fn launch_hardware() -> Result<(), String> {
-    match command_on_path("armada-launch-bottom") {
-        Some(path) => Err(format!(
-            "{} is on PATH, but JPyke3/armada has no armada-launch-bottom source to read, so xtask will not guess its arguments. The bottom-screen client launcher in that repo is /usr/bin/armada-run-bottom.",
-            path.display()
-        )),
-        None => Err(
-            "armada-launch-bottom is not on PATH and is not in JPyke3/armada (system_files/usr/bin and system_files/usr/libexec/armada). The bottom-screen client launcher there is /usr/bin/armada-run-bottom. Usage: armada-run-bottom [--defaults] -- <command> [args...]. It sources $XDG_RUNTIME_DIR/armada-bottom-env and execs the command. xtask will not call that binary under the name armada-launch-bottom. CI launch stays on Xvfb.".to_string(),
-        ),
+    if let Some(existing) = read_stamp()? {
+        if pid_alive(existing.pid) {
+            return Err(format!(
+                "instance {} is already running; refusing to start another",
+                existing.pid
+            ));
+        }
     }
+    let _ = cleanup();
+    let launcher = command_on_path("armada-run-bottom").ok_or(
+        "armada-run-bottom is not on PATH. On an Armada device it is /usr/bin/armada-run-bottom. CI launch uses --fixture and Xvfb.",
+    )?;
+    cargo(&["build", "-p", "armada-view"])?;
+    let binary = root()?.join("target/debug/armada-view");
+    let log_dir = root()?.join("target/verify-run/hardware");
+    fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
+    let shell_log = fs::File::create(log_dir.join("shell.log")).map_err(|err| err.to_string())?;
+    let mut child = Command::new(&launcher)
+        .arg("--")
+        .arg(&binary)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            shell_log.try_clone().map_err(|err| err.to_string())?,
+        ))
+        .stderr(Stdio::from(shell_log))
+        .spawn()
+        .map_err(|err| format!("starting {}: {err}", launcher.display()))?;
+    thread::sleep(Duration::from_millis(300));
+    if let Some(status) = child.try_wait().map_err(|err| err.to_string())? {
+        let log = fs::read_to_string(log_dir.join("shell.log")).unwrap_or_default();
+        return Err(format!(
+            "armada-run-bottom -- {} exited {status}\n--- shell.log ---\n{log}",
+            binary.display()
+        ));
+    }
+    let pid = child.id();
+    let stamp = Instance {
+        pid,
+        xvfb_pid: 0,
+        display: String::new(),
+        runtime_dir: log_dir,
+        fixture: "hardware".to_string(),
+    };
+    write_stamp(&stamp)?;
+    println!(
+        "launched pid {pid} with armada-run-bottom -- {}",
+        binary.display()
+    );
+    Ok(())
 }
 
 fn command_on_path(name: &str) -> Option<PathBuf> {
@@ -232,6 +275,17 @@ fn doctor() -> Result<(), String> {
     if !cmdline.contains("armada-view") {
         return Err(format!("pid {} is not armada-view", stamp.pid));
     }
+    if stamp.fixture == "hardware" {
+        let environ = proc_environ(stamp.pid)?;
+        let wayland = environ.get("WAYLAND_DISPLAY").ok_or(
+            "hardware instance has no WAYLAND_DISPLAY. armada-run-bottom did not source armada-bottom-env",
+        )?;
+        println!(
+            "ok pid {} launcher armada-run-bottom wayland {wayland}",
+            stamp.pid
+        );
+        return Ok(());
+    }
     let environ = proc_environ(stamp.pid)?;
     let runtime = environ
         .get("ARMADA_VIEW_RUNTIME_DIR")
@@ -261,6 +315,12 @@ fn doctor() -> Result<(), String> {
 
 fn drive(feature: &str) -> Result<(), String> {
     let stamp = read_stamp()?.ok_or("no instance stamp; run launch first")?;
+    if stamp.display.is_empty() {
+        return Err(
+            "this instance was started with armada-run-bottom. drive and verify use an Xvfb fixture."
+                .to_string(),
+        );
+    }
     let evidence = root()?.join("target/verify-evidence").join(feature);
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
     match feature {
@@ -328,7 +388,9 @@ fn cleanup() -> Result<(), String> {
         return Ok(());
     };
     kill_pid(stamp.pid);
-    kill_pid(stamp.xvfb_pid);
+    if stamp.xvfb_pid != 0 {
+        kill_pid(stamp.xvfb_pid);
+    }
     if stamp.runtime_dir.exists() {
         fs::remove_dir_all(&stamp.runtime_dir).map_err(|err| err.to_string())?;
     }
