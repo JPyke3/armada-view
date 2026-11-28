@@ -13,6 +13,7 @@ const CONTROL_WIDTH: u16 = 204;
 const CONTROL_HEIGHT: u16 = 136;
 const ITEM_SPACING: u16 = 16;
 pub const CAPTION_RIGHT_INSET: f32 = (CONTROL_INSET + CONTROL_WIDTH + 24) as f32;
+pub const MENU_FOOTER: u16 = CONTROL_INSET + CONTROL_HEIGHT + 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen {
@@ -55,6 +56,10 @@ impl Navigation {
         match self {
             Self::Viewing(screen) | Self::Choosing(screen) => screen,
         }
+    }
+
+    pub fn is_viewing(self, screen: Screen) -> bool {
+        matches!(self, Self::Viewing(current) if current == screen)
     }
 
     pub fn update(&mut self, action: Action) {

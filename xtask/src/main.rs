@@ -5,6 +5,7 @@
 //! verification skill runs.
 
 mod ambient;
+mod settings;
 
 use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use serde::{Deserialize, Serialize};
@@ -48,9 +49,9 @@ cargo xtask host-check
 cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask launch --hardware
 cargo xtask doctor
-cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode>
+cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode|settings>
 cargo xtask cleanup
-cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode>
+cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode|settings>
 cargo xtask verify --all
 cargo xtask proof"
     );
@@ -177,6 +178,7 @@ fn verify_all() -> Result<(), String> {
         "artwork-selected",
         "artwork-missing",
         "ambient-mode",
+        "settings",
     ] {
         verify(feature)?;
     }
@@ -255,6 +257,7 @@ fn launch(fixture: &str) -> Result<(), String> {
     command
         .env("DISPLAY", &display)
         .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_CONFIG_HOME", runtime.join("config"))
         .env("ARMADA_VIEW_RUNTIME_DIR", &runtime)
         .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
         .env("ARMADA_VIEW_STEAM_ROOT", &steam_root)
@@ -369,6 +372,7 @@ fn drive(feature: &str) -> Result<(), String> {
         "artwork-selected" => drive_artwork_selected(&stamp, &evidence),
         "artwork-missing" => drive_artwork_missing(&stamp, &evidence),
         "ambient-mode" => ambient::drive(&stamp, &evidence),
+        "settings" => settings::drive(&stamp, &evidence),
         other => Err(format!("unknown feature {other}")),
     }
 }
@@ -960,6 +964,7 @@ fn fixture_for(feature: &str) -> Result<&'static str, String> {
         "artwork-selected" => "artwork-selected",
         "artwork-missing" => "artwork-missing",
         "ambient-mode" => "ambient-mode",
+        "settings" => "presenting",
         other => return Err(format!("unknown feature {other}")),
     })
 }

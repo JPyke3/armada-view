@@ -94,6 +94,8 @@ dependencies = [
  "armada-view-core",
  "iced",
  "image",
+ "serde",
+ "serde_json",
  "smithay-client-toolkit 0.19.2",
 ]
 
