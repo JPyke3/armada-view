@@ -1,0 +1,656 @@
+//! One entry point for checks.
+//!
+//! `cargo xtask ci` formats, lints, tests, exhausts the host machine, and
+//! drives the iced window. The feature commands are the same ones the
+//! verification skill runs.
+
+use armada_view_core::{BOTTOM_ENV_FILE, FEED_FILE};
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn main() {
+    let mut args = env::args().skip(1);
+    let command = args.next();
+    let result = match command.as_deref() {
+        Some("ci") => ci(),
+        Some("host-check") => host_check(),
+        Some("launch") => launch_arg(&mut args),
+        Some("doctor") => doctor(),
+        Some("drive") => drive_arg(&mut args),
+        Some("cleanup") => cleanup(),
+        Some("verify") => verify_arg(&mut args),
+        Some("help") | None => {
+            print_usage();
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown command {other}")),
+    };
+    if let Err(err) = result {
+        eprintln!("xtask: {err}");
+        std::process::exit(1);
+    }
+}
+
+fn print_usage() {
+    println!(
+        "\
+cargo xtask ci
+cargo xtask host-check
+cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended>
+cargo xtask doctor
+cargo xtask drive <shell-phase|shell-tap|shell-power>
+cargo xtask cleanup
+cargo xtask verify --feature <shell-phase|shell-tap|shell-power>
+cargo xtask verify --all"
+    );
+}
+
+fn ci() -> Result<(), String> {
+    cargo(&["fmt", "--all", "--", "--check"])?;
+    cargo(&[
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings",
+    ])?;
+    cargo(&["test", "--workspace"])?;
+    host_check()?;
+    verify("shell-phase")?;
+    verify("shell-tap")?;
+    verify("shell-power")?;
+    Ok(())
+}
+
+fn host_check() -> Result<(), String> {
+    cargo(&["test", "-p", "armada-view-core", "--test", "host_machine"])
+}
+
+fn launch_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    let fixture = flag(args, "--fixture")?;
+    launch(&fixture)
+}
+
+fn drive_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    let feature = args.next().ok_or("drive needs a feature id")?;
+    drive(&feature)
+}
+
+fn verify_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
+    match args.next().as_deref() {
+        Some("--all") => {
+            verify("shell-phase")?;
+            verify("shell-tap")?;
+            verify("shell-power")?;
+            Ok(())
+        }
+        Some("--feature") => {
+            let feature = args.next().ok_or("verify --feature needs a feature id")?;
+            verify(&feature)
+        }
+        Some(other) => Err(format!("verify does not understand {other}")),
+        None => Err("verify needs --feature <id> or --all".to_string()),
+    }
+}
+
+fn verify(feature: &str) -> Result<(), String> {
+    let fixture = fixture_for(feature)?;
+    let ran = (|| {
+        launch(fixture)?;
+        doctor()?;
+        drive(feature)
+    })();
+    let cleaned = cleanup();
+    match (ran, cleaned) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(err), Ok(())) => Err(err),
+        (Ok(()), Err(err)) => Err(err),
+        (Err(err), Err(cleanup_err)) => Err(format!("{err}; cleanup: {cleanup_err}")),
+    }
+}
+
+fn launch(fixture: &str) -> Result<(), String> {
+    require_tools()?;
+    if let Some(existing) = read_stamp()? {
+        if pid_alive(existing.pid) {
+            return Err(format!(
+                "instance {} is already running; refusing to start another",
+                existing.pid
+            ));
+        }
+    }
+    let _ = cleanup();
+    let label = fixture_label(fixture)?;
+    let runtime = root()?.join("target/verify-run/runtime");
+    if runtime.exists() {
+        fs::remove_dir_all(&runtime).map_err(|err| err.to_string())?;
+    }
+    fs::create_dir_all(&runtime).map_err(|err| err.to_string())?;
+    write_fixture(&runtime, fixture)?;
+    cargo(&["build", "-p", "armada-view"])?;
+
+    let display_num = free_display()?;
+    let display = format!(":{display_num}");
+    let xvfb_log = fs::File::create(runtime.join("xvfb.log")).map_err(|err| err.to_string())?;
+    let xvfb = Command::new("Xvfb")
+        .args([&display, "-screen", "0", "1280x800x24", "-nolisten", "tcp"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            xvfb_log.try_clone().map_err(|err| err.to_string())?,
+        ))
+        .stderr(Stdio::from(xvfb_log))
+        .spawn()
+        .map_err(|err| format!("starting Xvfb: {err}"))?;
+    if let Err(err) = wait_for_display(display_num) {
+        kill_pid(xvfb.id());
+        return Err(err);
+    }
+
+    let shell_log = fs::File::create(runtime.join("shell.log")).map_err(|err| err.to_string())?;
+    let binary = root()?.join("target/debug/armada-view");
+    let child = Command::new(&binary)
+        .env("DISPLAY", &display)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("ARMADA_VIEW_RUNTIME_DIR", &runtime)
+        .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
+        .env("WINIT_UNIX_BACKEND", "x11")
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(
+            shell_log.try_clone().map_err(|err| err.to_string())?,
+        ))
+        .stderr(Stdio::from(shell_log))
+        .spawn()
+        .map_err(|err| format!("starting armada-view: {err}"))?;
+
+    let stamp = Instance {
+        pid: child.id(),
+        xvfb_pid: xvfb.id(),
+        display,
+        runtime_dir: runtime,
+        fixture: fixture.to_string(),
+    };
+    write_stamp(&stamp)?;
+    if let Err(err) = wait_title(&stamp.display, label) {
+        let log = fs::read_to_string(stamp.runtime_dir.join("shell.log")).unwrap_or_default();
+        let _ = cleanup();
+        return Err(format!("{err}\n--- shell.log ---\n{log}"));
+    }
+    println!(
+        "launched pid {} on {} fixture {fixture}",
+        stamp.pid, stamp.display
+    );
+    Ok(())
+}
+
+fn doctor() -> Result<(), String> {
+    let stamp = read_stamp()?.ok_or("no instance stamp; run launch first")?;
+    if !pid_alive(stamp.pid) {
+        return Err(format!("pid {} is not running", stamp.pid));
+    }
+    let cmdline =
+        fs::read(format!("/proc/{}/cmdline", stamp.pid)).map_err(|err| err.to_string())?;
+    let cmdline = String::from_utf8_lossy(&cmdline);
+    if !cmdline.contains("armada-view") {
+        return Err(format!("pid {} is not armada-view", stamp.pid));
+    }
+    let environ = proc_environ(stamp.pid)?;
+    let runtime = environ
+        .get("ARMADA_VIEW_RUNTIME_DIR")
+        .ok_or("process is missing ARMADA_VIEW_RUNTIME_DIR")?;
+    if Path::new(runtime) != stamp.runtime_dir {
+        return Err(format!(
+            "runtime dir is {runtime}, stamp says {}",
+            stamp.runtime_dir.display()
+        ));
+    }
+    if environ.get("DISPLAY") != Some(&stamp.display) {
+        return Err("process DISPLAY does not match the stamp".to_string());
+    }
+    if environ.contains_key("WAYLAND_DISPLAY") {
+        return Err("process has WAYLAND_DISPLAY set; the harness must leave it unset".to_string());
+    }
+    let title = wait_title(&stamp.display, "Armada View")?;
+    println!(
+        "ok pid {} display {} runtime {} fixture {} title {title}",
+        stamp.pid,
+        stamp.display,
+        stamp.runtime_dir.display(),
+        stamp.fixture
+    );
+    Ok(())
+}
+
+fn drive(feature: &str) -> Result<(), String> {
+    let stamp = read_stamp()?.ok_or("no instance stamp; run launch first")?;
+    let evidence = root()?.join("target/verify-evidence").join(feature);
+    fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
+    match feature {
+        "shell-phase" => drive_phase(&stamp, &evidence),
+        "shell-tap" => drive_tap(&stamp, &evidence),
+        "shell-power" => drive_power(&stamp, &evidence),
+        other => Err(format!("unknown feature {other}")),
+    }
+}
+
+fn drive_phase(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    let before = wait_title(&stamp.display, "Waiting for bottom screen")?;
+    capture(stamp, evidence, "before", &before)?;
+    write_atomic(&stamp.runtime_dir.join(BOTTOM_ENV_FILE), &bottom_env())?;
+    let after = wait_title(&stamp.display, "On bottom screen")?;
+    if after.contains("tap") {
+        return Err(format!(
+            "attaching the bottom screen counted a tap: {after}"
+        ));
+    }
+    capture(stamp, evidence, "after", &after)?;
+    println!("shell-phase ok");
+    Ok(())
+}
+
+fn drive_tap(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    let before = wait_title(&stamp.display, "On bottom screen")?;
+    if before.contains("tap") {
+        return Err(format!("tap count was not zero before the click: {before}"));
+    }
+    click_center(&stamp.display)?;
+    let after = wait_title(&stamp.display, "1 tap")?;
+    if !after.contains("On bottom screen") {
+        return Err(format!("tap changed the phase: {after}"));
+    }
+    capture(stamp, evidence, "tapped", &after)?;
+    println!("shell-tap ok");
+    Ok(())
+}
+
+fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    let before = wait_title(&stamp.display, "On bottom screen")?;
+    capture(stamp, evidence, "awake", &before)?;
+    write_atomic(
+        &stamp.runtime_dir.join(FEED_FILE),
+        "output=on\nsystem=suspended\n",
+    )?;
+    let suspended = wait_title(&stamp.display, "Suspended")?;
+    capture(stamp, evidence, "suspended", &suspended)?;
+    write_atomic(
+        &stamp.runtime_dir.join(FEED_FILE),
+        "output=on\nsystem=awake\n",
+    )?;
+    let resumed = wait_title(&stamp.display, "On bottom screen")?;
+    if resumed.contains("Suspended") {
+        return Err(format!("resume left the suspended title: {resumed}"));
+    }
+    capture(stamp, evidence, "resumed", &resumed)?;
+    println!("shell-power ok");
+    Ok(())
+}
+
+fn cleanup() -> Result<(), String> {
+    let Some(stamp) = read_stamp()? else {
+        return Ok(());
+    };
+    kill_pid(stamp.pid);
+    kill_pid(stamp.xvfb_pid);
+    if stamp.runtime_dir.exists() {
+        fs::remove_dir_all(&stamp.runtime_dir).map_err(|err| err.to_string())?;
+    }
+    let path = stamp_path()?;
+    if path.exists() {
+        fs::remove_file(&path).map_err(|err| err.to_string())?;
+    }
+    println!("cleaned pid {} and xvfb {}", stamp.pid, stamp.xvfb_pid);
+    Ok(())
+}
+
+fn capture(stamp: &Instance, evidence: &Path, name: &str, title: &str) -> Result<(), String> {
+    let title_path = evidence.join(format!("{name}.title.txt"));
+    fs::write(&title_path, format!("{title}\n")).map_err(|err| err.to_string())?;
+    let window = window_id(&stamp.display)?;
+    let png = evidence.join(format!("{name}.png"));
+    if png.exists() {
+        fs::remove_file(&png).map_err(|err| err.to_string())?;
+    }
+    let output = Command::new("import")
+        .env("DISPLAY", &stamp.display)
+        .args(["-window", &window, &png.to_string_lossy()])
+        .output()
+        .map_err(|err| format!("import: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "import failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let meta = fs::metadata(&png).map_err(|err| err.to_string())?;
+    if meta.len() < 1024 {
+        return Err(format!("{} is only {} bytes", png.display(), meta.len()));
+    }
+    let mut log = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(evidence.join("actions.log"))
+        .map_err(|err| err.to_string())?;
+    writeln!(log, "{name} title {title} png {}", png.display()).map_err(|err| err.to_string())?;
+    Ok(())
+}
+
+fn click_center(display: &str) -> Result<(), String> {
+    let window = window_id(display)?;
+    let geometry = xdotool(display, &["getwindowgeometry", "--shell", &window])?;
+    let width = geometry_value(&geometry, "WIDTH")?;
+    let height = geometry_value(&geometry, "HEIGHT")?;
+    let origin_x = geometry_value(&geometry, "X")?;
+    let origin_y = geometry_value(&geometry, "Y")?;
+    let x = origin_x + width / 2;
+    let y = origin_y + height / 2;
+    // Xvfb has no window manager, so _NET_ACTIVE_WINDOW activation fails.
+    // A root-coordinate click goes through XTEST and lands on the window.
+    xdotool(
+        display,
+        &[
+            "mousemove",
+            "--sync",
+            &x.to_string(),
+            &y.to_string(),
+            "click",
+            "1",
+        ],
+    )?;
+    Ok(())
+}
+
+fn geometry_value(text: &str, key: &str) -> Result<u32, String> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(&format!("{key}=")))
+        .ok_or_else(|| format!("geometry missing {key}"))?
+        .parse()
+        .map_err(|_| format!("geometry {key} is not a number"))
+}
+
+fn wait_title(display: &str, needle: &str) -> Result<String, String> {
+    let start = Instant::now();
+    let mut last = String::from("<no window>");
+    while start.elapsed() < Duration::from_secs(8) {
+        if let Ok(title) = current_title(display) {
+            last = title.clone();
+            if title.contains(needle) {
+                return Ok(title);
+            }
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("title {last:?} never contained {needle:?}"))
+}
+
+fn current_title(display: &str) -> Result<String, String> {
+    let id = window_id(display)?;
+    xdotool(display, &["getwindowname", &id])
+}
+
+fn window_id(display: &str) -> Result<String, String> {
+    let output = Command::new("xdotool")
+        .env("DISPLAY", display)
+        .args(["search", "--onlyvisible", "--name", "Armada View"])
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    output
+        .stdout
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .next_back()
+        .map(|line| String::from_utf8_lossy(line).trim().to_string())
+        .filter(|line| !line.is_empty())
+        .ok_or_else(|| "no Armada View window".to_string())
+}
+
+fn xdotool(display: &str, args: &[&str]) -> Result<String, String> {
+    let output = Command::new("xdotool")
+        .env("DISPLAY", display)
+        .args(args)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !output.status.success() {
+        return Err(format!(
+            "xdotool {} failed: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
+    let device = match fixture {
+        "waiting" | "presenting" | "dark" | "suspended" => thor_device(),
+        "absent" => odin_device(),
+        other => return Err(format!("unknown fixture {other}")),
+    };
+    write_atomic(&runtime.join("device-env"), &device)?;
+    if matches!(fixture, "presenting" | "dark" | "suspended") {
+        write_atomic(&runtime.join(BOTTOM_ENV_FILE), &bottom_env())?;
+    }
+    if fixture == "dark" {
+        write_atomic(&runtime.join(FEED_FILE), "output=off\nsystem=awake\n")?;
+    }
+    if fixture == "suspended" {
+        write_atomic(&runtime.join(FEED_FILE), "output=on\nsystem=suspended\n")?;
+    }
+    Ok(())
+}
+
+fn fixture_for(feature: &str) -> Result<&'static str, String> {
+    Ok(match feature {
+        "shell-phase" => "waiting",
+        "shell-tap" | "shell-power" => "presenting",
+        other => return Err(format!("unknown feature {other}")),
+    })
+}
+
+fn fixture_label(fixture: &str) -> Result<&'static str, String> {
+    Ok(match fixture {
+        "waiting" => "Waiting for bottom screen",
+        "presenting" => "On bottom screen",
+        "absent" => "No second screen",
+        "dark" => "Bottom screen off",
+        "suspended" => "Suspended",
+        other => return Err(format!("unknown fixture {other}")),
+    })
+}
+
+fn thor_device() -> String {
+    format!(
+        "{}{}{}{}{}",
+        assign("ARMADA_DEVICE_ID", "ayn-thor"),
+        assign("ARMADA_DEVICE_NAME", "AYN Thor"),
+        assign("ARMADA_SECONDARY_CONNECTOR", "DSI-1"),
+        assign("ARMADA_SECONDARY_TOUCHSCREEN", "bottom_touchscreen"),
+        assign("ARMADA_PANEL_ORIENTATION", "right"),
+    )
+}
+
+fn odin_device() -> String {
+    format!(
+        "{}{}",
+        assign("ARMADA_DEVICE_ID", "ayn-odin-2"),
+        assign("ARMADA_DEVICE_NAME", "AYN Odin 2"),
+    )
+}
+
+fn bottom_env() -> String {
+    format!(
+        "{}{}",
+        assign("WAYLAND_DISPLAY", "gamescope-secondary"),
+        assign("GAMESCOPE_WAYLAND_DISPLAY", "gamescope-secondary"),
+    )
+}
+
+fn assign(key: &str, value: &str) -> String {
+    format!("{key}={}\n", bash_q(value))
+}
+
+fn bash_q(value: &str) -> String {
+    let output = Command::new("bash")
+        .args(["-c", "printf %q \"$1\"", "bash", value])
+        .output()
+        .unwrap_or_else(|err| panic!("bash: {err}"));
+    if !output.status.success() {
+        panic!("bash printf exited {}", output.status);
+    }
+    String::from_utf8(output.stdout).unwrap_or_else(|_| panic!("bash printf was not utf-8"))
+}
+
+fn write_atomic(path: &Path, body: &str) -> Result<(), String> {
+    let tmp = path.with_extension("new");
+    fs::write(&tmp, body).map_err(|err| err.to_string())?;
+    fs::rename(&tmp, path).map_err(|err| err.to_string())
+}
+
+fn wait_for_display(number: u32) -> Result<(), String> {
+    let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        if socket.exists() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("Xvfb did not create {}", socket.display()))
+}
+
+fn free_display() -> Result<u32, String> {
+    for number in 80..100 {
+        let socket = PathBuf::from(format!("/tmp/.X11-unix/X{number}"));
+        if !socket.exists() {
+            return Ok(number);
+        }
+    }
+    Err("no free X display in :80-:99".to_string())
+}
+
+fn require_tools() -> Result<(), String> {
+    for tool in ["bash", "Xvfb", "xdotool", "import"] {
+        let status = Command::new("bash")
+            .args(["-c", "command -v \"$1\" >/dev/null", "bash", tool])
+            .status()
+            .map_err(|err| err.to_string())?;
+        if !status.success() {
+            return Err(format!("missing {tool}"));
+        }
+    }
+    Ok(())
+}
+
+fn cargo(args: &[&str]) -> Result<(), String> {
+    let status = Command::new("cargo")
+        .args(args)
+        .current_dir(root()?)
+        .status()
+        .map_err(|err| err.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("cargo {} exited {status}", args.join(" ")))
+    }
+}
+
+fn flag(args: &mut impl Iterator<Item = String>, name: &str) -> Result<String, String> {
+    match args.next().as_deref() {
+        Some(value) if value == name => args.next().ok_or_else(|| format!("{name} needs a value")),
+        Some(other) => Err(format!("expected {name}, got {other}")),
+        None => Err(format!("expected {name}")),
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Instance {
+    pid: u32,
+    xvfb_pid: u32,
+    display: String,
+    runtime_dir: PathBuf,
+    fixture: String,
+}
+
+fn read_stamp() -> Result<Option<Instance>, String> {
+    let path = stamp_path()?;
+    if !path.exists() {
+        return Ok(None);
+    }
+    let text = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    serde_json::from_str(&text)
+        .map(Some)
+        .map_err(|err| err.to_string())
+}
+
+fn write_stamp(stamp: &Instance) -> Result<(), String> {
+    let path = stamp_path()?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(stamp).map_err(|err| err.to_string())?;
+    fs::write(path, text).map_err(|err| err.to_string())
+}
+
+fn stamp_path() -> Result<PathBuf, String> {
+    Ok(root()?.join("target/verify-run/instance.json"))
+}
+
+fn root() -> Result<PathBuf, String> {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+    path.canonicalize().map_err(|err| err.to_string())
+}
+
+fn proc_environ(pid: u32) -> Result<std::collections::HashMap<String, String>, String> {
+    let bytes = fs::read(format!("/proc/{pid}/environ")).map_err(|err| err.to_string())?;
+    let mut map = std::collections::HashMap::new();
+    for entry in bytes.split(|byte| *byte == 0) {
+        if entry.is_empty() {
+            continue;
+        }
+        let entry = String::from_utf8_lossy(entry);
+        if let Some((key, value)) = entry.split_once('=') {
+            map.insert(key.to_string(), value.to_string());
+        }
+    }
+    Ok(map)
+}
+
+fn pid_alive(pid: u32) -> bool {
+    Path::new(&format!("/proc/{pid}")).exists()
+}
+
+fn kill_pid(pid: u32) {
+    if !pid_alive(pid) {
+        return;
+    }
+    let _ = Command::new("kill").arg(pid.to_string()).status();
+    let start = Instant::now();
+    while pid_alive(pid) && start.elapsed() < Duration::from_secs(2) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if pid_alive(pid) {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+    }
+    reap(pid);
+}
+
+fn reap(pid: u32) {
+    extern "C" {
+        fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+    }
+    let mut status = 0;
+    // SAFETY: `status` is a live i32, and `waitpid` only reaps `pid`. A pid that
+    // is not our child returns -1 and does not write through any other pointer.
+    unsafe {
+        waitpid(pid as i32, &mut status, 0);
+    }
+}

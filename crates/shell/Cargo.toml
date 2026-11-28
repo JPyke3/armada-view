@@ -1,0 +1,13 @@
+[package]
+name = "armada-view"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "armada-view"
+path = "src/main.rs"
+
+[dependencies]
+armada-view-core = { path = "../core" }
+iced = { version = "0.13.1", default-features = false, features = ["tiny-skia", "tokio", "fira-sans"] }
