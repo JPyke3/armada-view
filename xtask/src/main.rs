@@ -43,6 +43,7 @@ fn print_usage() {
 cargo xtask ci
 cargo xtask host-check
 cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended>
+cargo xtask launch --hardware
 cargo xtask doctor
 cargo xtask drive <shell-phase|shell-tap|shell-power>
 cargo xtask cleanup
@@ -74,8 +75,38 @@ fn host_check() -> Result<(), String> {
 }
 
 fn launch_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
-    let fixture = flag(args, "--fixture")?;
-    launch(&fixture)
+    match args.next().as_deref() {
+        Some("--hardware") => launch_hardware(),
+        Some("--fixture") => {
+            let fixture = args.next().ok_or("--fixture needs a value")?;
+            launch(&fixture)
+        }
+        Some(other) => Err(format!("launch does not understand {other}")),
+        None => Err("launch needs --fixture <name> or --hardware".to_string()),
+    }
+}
+
+/// Device launch. CI does not call this. `armada-launch-bottom` is not in
+/// JPyke3/armada, so this refuses instead of inventing that command or calling
+/// `armada-run-bottom` under the other name.
+fn launch_hardware() -> Result<(), String> {
+    match command_on_path("armada-launch-bottom") {
+        Some(path) => Err(format!(
+            "{} is on PATH, but JPyke3/armada has no armada-launch-bottom source to read, so xtask will not guess its arguments. The bottom-screen client launcher in that repo is /usr/bin/armada-run-bottom.",
+            path.display()
+        )),
+        None => Err(
+            "armada-launch-bottom is not on PATH and is not in JPyke3/armada (system_files/usr/bin and system_files/usr/libexec/armada). The bottom-screen client launcher there is /usr/bin/armada-run-bottom. Usage: armada-run-bottom [--defaults] -- <command> [args...]. It sources $XDG_RUNTIME_DIR/armada-bottom-env and execs the command. xtask will not call that binary under the name armada-launch-bottom. CI launch stays on Xvfb.".to_string(),
+        ),
+    }
+}
+
+fn command_on_path(name: &str) -> Option<PathBuf> {
+    let path = env::var_os("PATH")?;
+    env::split_paths(&path).find_map(|dir| {
+        let candidate = dir.join(name);
+        candidate.is_file().then_some(candidate)
+    })
 }
 
 fn drive_arg(args: &mut impl Iterator<Item = String>) -> Result<(), String> {
@@ -560,14 +591,6 @@ fn cargo(args: &[&str]) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("cargo {} exited {status}", args.join(" ")))
-    }
-}
-
-fn flag(args: &mut impl Iterator<Item = String>, name: &str) -> Result<String, String> {
-    match args.next().as_deref() {
-        Some(value) if value == name => args.next().ok_or_else(|| format!("{name} needs a value")),
-        Some(other) => Err(format!("expected {name}, got {other}")),
-        None => Err(format!("expected {name}")),
     }
 }
 
