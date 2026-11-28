@@ -10,6 +10,7 @@ use iced::widget::{
 use iced::{border, color, Border, Element, Fill, Padding, Radians, Size, Theme};
 use std::num::NonZeroU64;
 
+const PAGE_INSET: u16 = 64;
 const TIMEOUT_OPTIONS: [(u64, &str); 5] = [
     (15, "15 sec"),
     (30, "30 sec"),
@@ -105,7 +106,7 @@ pub fn settings<'a>(
     .padding(Padding::ZERO.right(12));
     let body = container(scrollable(sections).height(Fill))
         .height(Fill)
-        .padding(Padding::ZERO.bottom(navigation::MENU_FOOTER));
+        .padding(Padding::ZERO.bottom(navigation::MENU_FOOTER - PAGE_INSET));
     page(Screen::Settings, body.into())
 }
 
@@ -146,7 +147,7 @@ fn timeout_choice<'a>(
 fn page(screen: Screen, body: Element<'_, Message>) -> Element<'_, Message> {
     let heading = text(screen.label()).size(64).font(SEMIBOLD).color(INK);
     container(column![heading, body].spacing(36))
-        .padding([64, 64])
+        .padding(PAGE_INSET)
         .width(Fill)
         .height(Fill)
         .style(|_| {

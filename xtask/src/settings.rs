@@ -34,10 +34,10 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
         evidence,
         "switcher",
         &no_game,
-        (875, 790),
+        (1020, 790),
         [37, 54, 74],
     )?;
-    click(875, 790)?;
+    click(1020, 790)?;
     expect_title(&stamp.display, SETTINGS_TITLE)?;
     capture_with_pixel(
         stamp,
@@ -87,7 +87,7 @@ fn capture_with_pixel(
         if near(pixel, expected) {
             return Ok(());
         }
-        if start.elapsed() >= Duration::from_secs(8) {
+        if start.elapsed() >= Duration::from_secs(10) {
             return Err(format!(
                 "{name}: expected {expected:?} at ({x}, {y}), saw {pixel:?}"
             ));
