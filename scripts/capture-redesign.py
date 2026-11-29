@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Record the native Armada View redesign on an isolated Xvfb display."""
+
+import argparse
+from contextlib import ExitStack
+import math
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess as sp
+import tempfile
+import threading
+import time
+
+
+ROOT = Path(__file__).resolve().parent.parent
+SIZE = "1240x1080"
+APP_ID = 753640
+GAME = "Outer Wilds"
+DESKTOP_ENTRIES = (
+    "org.kde.ark", "org.kde.dolphin", "org.kde.dragonplayer", "org.kde.elisa",
+    "ai.storyteller.figcraft", "org.kde.filelight", "org.kde.gwenview", "org.kde.kcalc",
+    "org.kde.kcharselect", "org.kde.kfind", "org.kde.kolourpaint", "org.kde.konsole",
+    "org.kde.kwrite", "org.kde.okular", "org.kde.spectacle", "org.kde.plasma-systemmonitor",
+)
+
+
+def catalog(work, home):
+    data = work / "data"
+    dest = data / "applications"
+    dest.mkdir(parents=True)
+    (data / "icons").symlink_to("/usr/share/icons", target_is_directory=True)
+    sources = (Path("/usr/share/applications"),
+               Path("/var/lib/flatpak/exports/share/applications"),
+               home / ".local/share/flatpak/exports/share/applications")
+    for entry in DESKTOP_ENTRIES:
+        name = f"{entry}.desktop"
+        source = next((path / name for path in sources if (path / name).is_file()), None)
+        if source:
+            shutil.copyfile(source, dest / name)
+    exported = home / ".local/share/flatpak/exports/share/icons"
+    if exported.is_dir():
+        fixture_icons = work / "home/.local/share/flatpak/exports/share/icons"
+        fixture_icons.parent.mkdir(parents=True)
+        fixture_icons.symlink_to(exported, target_is_directory=True)
+
+
+def prepare(work, home):
+    (work / "device").write_text("ARMADA_DEVICE_ID=ayn-thor\nARMADA_DEVICE_NAME=AYN\\ Thor\n"
+                                 "ARMADA_SECONDARY_CONNECTOR=DSI-1\nARMADA_SECONDARY_TOUCHSCREEN=bottom_touchscreen\n"
+                                 "ARMADA_PANEL_ORIENTATION=right\n")
+    (work / "armada-bottom-env").write_text("WAYLAND_DISPLAY=gamescope-secondary\nGAMESCOPE_WAYLAND_DISPLAY=gamescope-secondary\n")
+    (work / "armada-view-feed").write_text("output=on\nsystem=awake\n")
+    (work / "home").mkdir()
+    catalog(work, home)
+
+
+def select(work, appid=None, name=None):
+    pending = work / "selection.new"
+    pending.write_text(f"appid={appid}\nname={name}\n" if appid else "appid=0\n")
+    pending.replace(work / "selection")
+
+
+def fill_log(work, stop):
+    path = work / "mangohud" / str(APP_ID) / "trace.csv"
+    path.parent.mkdir(parents=True)
+    rows = ["fps,frametime,cpu_load,gpu_load,ram_used,cpu_mhz,gpu_core_clock,cpu_temp,gpu_temp,elapsed"]
+    for step in range(61):
+        spike = {13: 5, 24: 10, 41: 13, 53: 7}.get(step, 0)
+        frame = 16.7 + math.sin(step * .31) * .8 + spike
+        rows.append(f"{1000 / frame:.1f},{frame:.2f},{40 + step % 5},{78 + step % 11},5.8,2450,820,62,57,{step * 200_000_000}")
+    path.write_text("\n".join(rows) + "\n")
+    while not stop.wait(.4):
+        path.touch()
+
+
+def stop(process, sig=signal.SIGTERM):
+    if process.poll() is None:
+        process.send_signal(sig)
+        try:
+            process.wait(timeout=5)
+        except sp.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+class Driver:
+    def __init__(self, display, output):
+        self.display = display
+        self.output = output
+        self.env = dict(os.environ, DISPLAY=display)
+
+    def x(self, *args):
+        return sp.check_output(["xdotool", *map(str, args)], env=self.env, text=True).strip()
+
+    def expect(self, title):
+        pattern = "^Armada View - " + title + "$"
+        for _ in range(50):
+            try:
+                window = self.x("search", "--onlyvisible", "--name", pattern).splitlines()[0]
+                self.x("windowfocus", window)
+                return
+            except (sp.CalledProcessError, IndexError):
+                time.sleep(.12)
+        raise RuntimeError(f"No window titled 'Armada View - {title}'")
+
+    def click(self, x, y):
+        self.x("mousemove", x, y, "mousedown", 1, "sleep", .12, "mouseup", 1)
+        time.sleep(.35)
+
+    def drag(self, x1, y1, x2, y2):
+        self.x("mousemove", x1, y1, "mousedown", 1)
+        for i in range(1, 9):
+            self.x("mousemove", round(x1 + (x2 - x1) * i / 8), round(y1 + (y2 - y1) * i / 8))
+            time.sleep(.06)
+        self.x("mouseup", 1)
+        time.sleep(.4)
+
+    def shot(self, name):
+        self.x("mousemove", 680, 50)
+        time.sleep(.28)
+        sp.run(["import", "-window", "root", "-strip", str(self.output / f"{name}.png")], env=self.env, check=True)
+        print(name, flush=True)
+        time.sleep(.4)
+
+
+def walkthrough(d, work, stack):
+    d.expect(str(APP_ID))
+    time.sleep(2)
+    d.shot("game")
+    d.click(1178, 1015)
+    d.expect("Apps")
+    d.shot("apps")
+    d.click(1014, 177)
+    d.shot("categories")
+    d.click(1060, 392)
+    d.shot("apps-filtered")
+    d.click(180, 325)
+    d.shot("launch-failed")
+    d.click(1178, 1015)
+    d.click(220, 998)
+    d.expect("Performance")
+    d.shot("performance-no-feed")
+    feed = threading.Event()
+    stack.callback(feed.set)
+    threading.Thread(target=fill_log, args=(work, feed), daemon=True).start()
+    time.sleep(.7)
+    d.shot("performance-pacing")
+    for x, section in ((896, "compute"), (1008, "memory"), (1120, "battery")):
+        d.click(x, 274)
+        d.shot(f"performance-{section}")
+    d.click(330, 998)
+    d.expect("Settings")
+    d.shot("settings")
+    for x, y, name in ((260, 320, "game-profiles"), (820, 320, "power-profiles"),
+                       (260, 530, "cooling"), (820, 530, "input-and-lights"),
+                       (820, 740, "system"), (260, 740, "displays")):
+        d.click(x, y)
+        d.shot(name)
+        if name == "cooling":
+            d.click(810, 515)
+            d.shot("fan-curve")
+            d.drag(757, 629, 769, 610)
+            d.click(955, 992)
+            d.shot("fan-draft")
+            d.click(169, 247)
+            d.click(106, 994)
+        if name == "input-and-lights":
+            d.click(825, 771)
+            d.shot("stick-lighting")
+            d.drag(712, 407, 903, 407)
+            d.shot("stick-lighting-edited")
+            d.click(106, 994)
+        if name == "displays":
+            d.click(650, 480)
+            d.shot("bottom-display-info")
+            d.click(106, 994)
+            d.click(650, 371)
+            d.shot("ambient-controls")
+        else:
+            d.click(106, 994)
+    d.click(223, 476)
+    d.expect(f"{APP_ID} \\(ambient\\)")
+    d.shot("ambient")
+    d.click(1178, 1015)
+    d.expect(str(APP_ID))
+    select(work)
+    d.expect("No game")
+    d.shot("no-game")
+    writes = (d.output / "control-fixture.log").read_text()
+    for method in ("set_rgb", "save_fan_curves"):
+        if f"\n{method} " not in writes:
+            raise RuntimeError(f"No {method} request reached the control fixture")
+
+
+def capture(args):
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    home = Path.home()
+    steam = args.steam_root.resolve()
+    if not (steam / f"appcache/librarycache/{APP_ID}/library_hero.jpg").is_file():
+        raise SystemExit(f"Outer Wilds Steam hero not found under {steam}. Use --steam-root with a populated cache.")
+    with tempfile.TemporaryDirectory(prefix="av-redesign-") as temp, ExitStack() as stack:
+        work = Path(temp)
+        prepare(work, home)
+        select(work, APP_ID, GAME)
+        display_log = stack.enter_context((output / "xvfb.log").open("wb"))
+        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{SIZE}x24", "-nolisten", "tcp", "-ac"], stdout=sp.PIPE, stderr=display_log)
+        stack.callback(stop, xvfb)
+        number = xvfb.stdout.readline().decode().strip()
+        if not number.isdecimal():
+            raise RuntimeError("Xvfb did not start. See xvfb.log.")
+        display = f":{number}"
+        env = dict(os.environ, DISPLAY=display, HOME=str(work / "home"), XDG_RUNTIME_DIR=str(work),
+                   XDG_CONFIG_HOME=str(work / "config"), XDG_DATA_HOME=str(work / "home/.local/share"),
+                   XDG_DATA_DIRS=str(work / "data"), FLATPAK_SYSTEM_DIR=str(work / "flatpak"),
+                   RUST_LOG="warn", ICED_BACKEND=args.backend, ARMADA_VIEW_RUNTIME_DIR=str(work),
+                   ARMADA_VIEW_DEVICE_ENV=str(work / "device"), ARMADA_VIEW_SELECTION=str(work / "selection"),
+                   ARMADA_VIEW_STEAM_ROOT=str(steam), ARMADA_VIEW_MANGOHUD_LOG_DIR=str(work / "mangohud"),
+                   ARMADA_VIEW_CONTROL_SOCKET=str(work / "control.sock"))
+        for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
+            env.pop(key, None)
+        fixture_log = stack.enter_context((output / "control-fixture.log").open("wb"))
+        fixture = sp.Popen(["python3", str(ROOT / "scripts/redesign-fixture.py"), str(work / "control.sock")], stdout=fixture_log, stderr=sp.STDOUT, env=env)
+        stack.callback(stop, fixture)
+        for _ in range(40):
+            if (work / "control.sock").is_socket():
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError("Control fixture did not start. See control-fixture.log.")
+        shell_log = stack.enter_context((output / "shell.log").open("wb"))
+        shell = sp.Popen([str(args.binary.resolve())], env=env, stdout=shell_log, stderr=sp.STDOUT)
+        stack.callback(stop, shell)
+        driver = Driver(display, output)
+        driver.expect(str(APP_ID))
+        video_log = stack.enter_context((output / "ffmpeg.log").open("wb"))
+        video = sp.Popen(["ffmpeg", "-nostdin", "-y", "-loglevel", "warning", "-f", "x11grab", "-framerate", "24",
+                          "-video_size", SIZE, "-i", display, "-pix_fmt", "yuv420p", "-c:v", args.encoder,
+                          "-b:v", "3000k", "-movflags", "+faststart", str(output / "walkthrough.mp4")], stderr=video_log)
+        stack.callback(stop, video, signal.SIGINT)
+        walkthrough(driver, work, stack)
+        print(output, flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=ROOT / "target/debug/armada-view")
+    parser.add_argument("--steam-root", type=Path, default=Path.home() / ".local/share/Steam")
+    parser.add_argument("--output", type=Path, default=ROOT / "target/redesign-evidence")
+    parser.add_argument("--backend", default="wgpu", choices=("wgpu", "tiny-skia"))
+    parser.add_argument("--encoder", default="libopenh264", help="MP4 video encoder (for example libx264)")
+    capture(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
