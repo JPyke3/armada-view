@@ -94,9 +94,25 @@ pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
         ui::note(format!(
             "{target} · Launch settings apply next time the game starts"
         )),
-        settings.choice("Edit target", json!(selected), targets, ChoiceTarget::Game),
-        ui::entry("Compatibility tool", "Steam bridge unavailable", None),
-        ui::entry("Game resolution", "Steam bridge unavailable", None),
+        settings.choice(
+            ui::Icon::Folder,
+            "Edit target",
+            json!(selected),
+            targets,
+            ChoiceTarget::Game
+        ),
+        ui::entry(
+            ui::Icon::Layers,
+            "Compatibility tool",
+            "Steam bridge unavailable",
+            None
+        ),
+        ui::entry(
+            ui::Icon::Display,
+            "Game resolution",
+            "Steam bridge unavailable",
+            None
+        ),
     ]
     .spacing(9);
     if settings.config.is_null() {
@@ -112,26 +128,49 @@ pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
     let setting = |key: &str| game.get(key).or_else(|| global.get(key));
     let displayed = |key| setting(key).and_then(Value::as_str).unwrap_or("Default");
     body = body
-        .push(ui::section("ADVANCED GAME SETTINGS"))
-        .push(ui::entry("FEX profile", displayed("fexProfile"), None))
-        .push(ui::entry("Game CPU affinity", displayed("cores"), None))
+        .push(ui::section(ui::Icon::Sliders, "ADVANCED GAME SETTINGS"))
         .push(ui::entry(
+            ui::Icon::Layers,
+            "FEX profile",
+            displayed("fexProfile"),
+            None,
+        ))
+        .push(ui::entry(
+            ui::Icon::Cpu,
+            "Game CPU affinity",
+            displayed("cores"),
+            None,
+        ))
+        .push(ui::entry(
+            ui::Icon::Cpu,
             "Gamescope CPU affinity",
             displayed("gamescopeCores"),
             None,
         ))
-        .push(ui::entry("CPU scheduler", displayed("scheduler"), None))
-        .push(ui::entry("Turnip driver", displayed("turnipDriver"), None));
+        .push(ui::entry(
+            ui::Icon::Gauge,
+            "CPU scheduler",
+            displayed("scheduler"),
+            None,
+        ))
+        .push(ui::entry(
+            ui::Icon::Gpu,
+            "Turnip driver",
+            displayed("turnipDriver"),
+            None,
+        ));
     let num_env = setting("env")
         .and_then(Value::as_object)
         .map_or(0, |entries| entries.len());
     body = body.push(ui::entry(
+        ui::Icon::Terminal,
         "Environment variables",
         format!("{num_env} saved"),
         None,
     ));
     if !selected.is_empty() && selected == running {
         body = body.push(ui::entry(
+            ui::Icon::Reset,
             "Reapply saved performance settings",
             "Running game only",
             settings.enabled().then_some(Action::Reapply),
@@ -200,6 +239,11 @@ fn frequency_row<'a>(
         .map(|(_, label)| label.clone())
         .unwrap_or_else(|| "Default".into());
     ui::entry(
+        if matches!(edit, PowerEdit::Cpu(_)) {
+            ui::Icon::Cpu
+        } else {
+            ui::Icon::Gpu
+        },
         title,
         summary,
         (settings.enabled() && !choices.is_empty()).then_some(Action::Show(super::Modal::Choices(
@@ -240,12 +284,13 @@ pub(super) fn power(settings: &SettingsUi) -> ui::Ui<'_> {
     .spacing(12);
     let mut body = column![
         row![
-            ui::section("EDIT PROFILE"),
+            ui::section(ui::Icon::Gauge, "EDIT PROFILE"),
             Space::with_width(Fill),
             ui::note("Does not switch the active profile")
         ],
         profile_buttons,
         settings.choice(
+            ui::Icon::Fan,
             "Fan curve",
             profile["fan_curve"].clone(),
             object_choices(&data["fan_curves"]),
@@ -261,6 +306,7 @@ pub(super) fn power(settings: &SettingsUi) -> ui::Ui<'_> {
         .collect::<Vec<_>>();
     if !governors.is_empty() {
         body = body.push(settings.choice(
+            ui::Icon::Cpu,
             "CPU governor",
             profile["cpu_governor"].clone(),
             governors,
@@ -273,6 +319,7 @@ pub(super) fn power(settings: &SettingsUi) -> ui::Ui<'_> {
         choices.push((json!("custom"), "Custom".into()));
         let current = profile["cpu_underclock"].as_str().unwrap_or("");
         body = body.push(settings.choice(
+            ui::Icon::Cpu,
             "CPU underclock",
             json!(if matches!(current, "" | "stock") {
                 "none"
@@ -339,6 +386,7 @@ pub(super) fn power(settings: &SettingsUi) -> ui::Ui<'_> {
     }
     if config["powerDefaults"]["profiles"][selected].is_object() {
         body = body.push(ui::entry(
+            ui::Icon::Reset,
             "Reset this profile",
             "Restore factory settings",
             settings

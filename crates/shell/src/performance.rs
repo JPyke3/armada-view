@@ -1,4 +1,5 @@
 mod battery;
+mod sensors;
 mod telemetry;
 mod view;
 
@@ -43,7 +44,7 @@ impl Performance {
         self.section = section;
     }
 
-    /// Binds CSV telemetry to `<log_dir>/<appid>/` for the active game.
+    /// Binds frame telemetry to the active game.
     pub fn set_game(&mut self, game: Option<u32>) {
         let game = game.filter(|&id| id != 0);
         if self.game.map(|game| game.id) != game {

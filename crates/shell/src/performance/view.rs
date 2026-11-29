@@ -19,6 +19,7 @@ const AMBER: Color = color!(0xe7bb7b);
 const TABS: Color = color!(0x19191b);
 const SELECTED: Color = color!(0x343438);
 const NOT_REPORTED: &str = "Not reported";
+const NOT_APPLICABLE: &str = "Not applicable";
 
 pub fn performance<'a>(
     state: &'a Performance,
@@ -45,18 +46,24 @@ pub fn performance<'a>(
         sections(state.section, scale),
     ]
     .align_y(Vertical::Center);
+    let has_game = game_name.is_some() || state.game.is_some();
+    let cpu_clock = if state.device.cpu_clock_is_policy_max {
+        "Highest clock"
+    } else {
+        "Clock"
+    };
     let body: Element<'_, Message> = match state.section {
         Section::Frame => match &state.pacing {
             Some(pacing) => frame(pacing, scale),
-            None => no_feed(game_name.is_some() || state.game.is_some(), scale),
+            None => no_feed(has_game, scale),
         },
         Section::Compute => row![
-            processor("CPU", state.device.cpu, scale),
-            processor("GPU", state.device.gpu, scale),
+            processor("CPU", state.device.cpu, cpu_clock, scale),
+            processor("GPU", state.device.gpu, "Clock", scale),
         ]
         .spacing(24.0 * scale)
         .into(),
-        Section::Memory => memory(state.device.memory, scale),
+        Section::Memory => memory(state.device.memory, has_game, scale),
         Section::Battery => battery(state, scale),
     };
     column![
@@ -206,9 +213,9 @@ fn metric(
 
 fn no_feed(game: bool, scale: f32) -> Element<'static, Message> {
     let context = if game {
-        "This game is not reporting frame times."
+        "No recent frame data for this game."
     } else {
-        "No game is reporting frame times."
+        "No active game."
     };
     column![
         Space::with_height(10.0 * scale),
@@ -233,7 +240,12 @@ fn no_feed(game: bool, scale: f32) -> Element<'static, Message> {
     .into()
 }
 
-fn processor(name: &'static str, readings: Processor, scale: f32) -> Element<'static, Message> {
+fn processor(
+    name: &'static str,
+    readings: Processor,
+    clock_label: &'static str,
+    scale: f32,
+) -> Element<'static, Message> {
     let headline = headline(
         copy(name, 36.0, INK, scale).font(SEMIBOLD).into(),
         readings.load.map(|load| format!("{load:.0}%")),
@@ -254,7 +266,7 @@ fn processor(name: &'static str, readings: Processor, scale: f32) -> Element<'st
             Space::with_height(28.0 * scale),
             track(readings.load.map(|load| load / 100.0), ACCENT, scale),
             Space::with_height(10.0 * scale),
-            detail("Clock", clock, 84.0, scale),
+            detail(clock_label, clock, 84.0, scale),
             detail("Temperature", temperature(readings.temp_c), 84.0, scale),
             detail(
                 "Power",
@@ -269,7 +281,7 @@ fn processor(name: &'static str, readings: Processor, scale: f32) -> Element<'st
     )
 }
 
-fn memory(memory: Memory, scale: f32) -> Element<'static, Message> {
+fn memory(memory: Memory, has_game: bool, scale: f32) -> Element<'static, Message> {
     let ram = capacity(memory.ram_used, memory.ram_total);
     let fraction = memory
         .ram_used
@@ -281,15 +293,22 @@ fn memory(memory: Memory, scale: f32) -> Element<'static, Message> {
         Some(GpuMemory::Used(gib)) => Some(format!("{gib:.1} GiB")),
         None => None,
     };
+    let game_rss = if has_game {
+        memory.game_rss.map(|gib| format!("{gib:.1} GiB"))
+    } else {
+        Some(NOT_APPLICABLE.to_owned())
+    };
+    let swap = if memory.swap_total == Some(0.0) {
+        Some("No swap configured".to_owned())
+    } else {
+        capacity(memory.swap_used, memory.swap_total)
+    };
     column![
         main,
         detail_rows(
             [
-                (
-                    "Game resident memory",
-                    memory.game_rss.map(|gib| format!("{gib:.1} GiB"))
-                ),
-                ("Swap used", capacity(memory.swap_used, memory.swap_total)),
+                ("Game resident memory", game_rss),
+                ("Swap used", swap),
                 ("GPU memory", gpu),
             ],
             scale,
@@ -310,6 +329,11 @@ fn battery(state: &Performance, scale: f32) -> Element<'static, Message> {
         62.0,
         scale,
     );
+    let discharge = match battery.status {
+        Some(Status::Discharging) => battery.discharge_w.map(|watts| format!("{watts:.1} W")),
+        Some(_) => Some(NOT_APPLICABLE.to_owned()),
+        None => None,
+    };
     let remaining = match battery.status {
         Some(Status::Discharging) => battery.remaining_s.map(|seconds| {
             let minutes = seconds.div_ceil(60);
@@ -319,17 +343,14 @@ fn battery(state: &Performance, scale: f32) -> Element<'static, Message> {
                 format!("{} h {} min", minutes / 60, minutes % 60)
             }
         }),
-        Some(_) => Some("—".to_owned()),
+        Some(_) => Some(NOT_APPLICABLE.to_owned()),
         None => None,
     };
     column![
         main,
         detail_rows(
             [
-                (
-                    "Discharge rate",
-                    battery.discharge_w.map(|watts| format!("{watts:.1} W"))
-                ),
+                ("Discharge rate", discharge),
                 ("Time remaining", remaining),
                 ("Battery temperature", temperature(battery.temp_c)),
             ],

@@ -1,6 +1,8 @@
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Shell, Widget};
-use iced::{event, touch, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{
+    event, touch, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
+};
 
 pub(super) fn single_contact<'a, Message: 'a>(
     controls: Element<'a, Message>,
@@ -10,17 +12,23 @@ pub(super) fn single_contact<'a, Message: 'a>(
 
 struct SingleContact<'a, Message>(Element<'a, Message>);
 
+#[derive(Clone, Copy)]
+struct Contact {
+    id: touch::Finger,
+    position: Point,
+}
+
 impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
     fn size(&self) -> Size<Length> {
         self.0.as_widget().size()
     }
 
     fn tag(&self) -> tree::Tag {
-        tree::Tag::of::<Option<touch::Finger>>()
+        tree::Tag::of::<Option<Contact>>()
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(None::<touch::Finger>)
+        tree::State::new(None::<Contact>)
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -111,35 +119,51 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) -> event::Status {
-        let contact = tree.state.downcast_mut::<Option<touch::Finger>>();
+        let contact = tree.state.downcast_mut::<Option<Contact>>();
+        let mut dispatch = |event, cursor| {
+            self.0.as_widget_mut().on_event(
+                &mut tree.children[0],
+                event,
+                layout,
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            )
+        };
+        // winit supplies one cursor for the batch, not one per touch event.
         let cursor = match event {
             Event::Touch(touch::Event::FingerPressed { id, position }) if contact.is_none() => {
-                *contact = Some(id);
+                *contact = Some(Contact { id, position });
                 mouse::Cursor::Available(position)
             }
             Event::Touch(
                 touch::Event::FingerLifted { id, position }
                 | touch::Event::FingerLost { id, position },
-            ) if *contact == Some(id) => {
+            ) if contact.is_some_and(|active| active.id == id) => {
                 *contact = None;
                 mouse::Cursor::Available(position)
             }
-            Event::Touch(touch::Event::FingerMoved { id, position }) if *contact == Some(id) => {
+            Event::Touch(touch::Event::FingerMoved { id, position })
+                if contact.is_some_and(|active| active.id == id) =>
+            {
+                *contact = Some(Contact { id, position });
                 mouse::Cursor::Available(position)
             }
             Event::Touch(_) => return event::Status::Ignored,
             Event::Mouse(_) if contact.is_some() => return event::Status::Ignored,
+            Event::Window(window::Event::Unfocused) => {
+                if let Some(Contact { id, position }) = contact.take() {
+                    dispatch(
+                        Event::Touch(touch::Event::FingerLost { id, position }),
+                        mouse::Cursor::Available(position),
+                    );
+                }
+                cursor
+            }
             _ => cursor,
         };
-        self.0.as_widget_mut().on_event(
-            &mut tree.children[0],
-            event,
-            layout,
-            cursor,
-            renderer,
-            clipboard,
-            shell,
-            viewport,
-        )
+        dispatch(event, cursor)
     }
 }

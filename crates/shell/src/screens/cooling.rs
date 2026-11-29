@@ -500,7 +500,12 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
     let temp = state
         .current_temp
         .map_or_else(|| "Unavailable".to_owned(), |t| format!("{t:.0} °C"));
-    let mut body = column![ui::entry("Current temperature", temp, None)];
+    let mut body = column![ui::entry(
+        ui::Icon::Temperature,
+        "Current temperature",
+        temp,
+        None
+    )];
     if let Some(curve) = state.curve() {
         let used = state
             .profiles
@@ -510,6 +515,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             .collect::<Vec<_>>();
         body = body
             .push(ui::entry(
+                ui::Icon::Fan,
                 "Fan curve",
                 &curve.label,
                 Some(Action::Show(Modal::FanCurves)),
@@ -520,11 +526,13 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
                 format!("Used by {}", used.join(", "))
             }))
             .push(ui::entry(
+                ui::Icon::Sliders,
                 "Edit fan curve",
                 "Full screen",
                 Some(Action::OpenFan),
             ))
             .push(ui::entry(
+                ui::Icon::Gauge,
                 "Fan response",
                 "Shared across profiles",
                 Some(Action::Show(Modal::FanOptions)),
@@ -547,15 +555,19 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             .and_then(Value::as_str)
             .is_some_and(|soc| !soc.eq_ignore_ascii_case("sm8250"))
         {
-            body = body.push(settings.percent_entry(
+            body = body.push(ui::entry(
+                ui::Icon::Fan,
                 "Minimum charging fan speed",
-                pwm_percent(pwm),
-                super::Scalar::ChargingPwm,
+                format!("{}%", pwm_percent(pwm)),
+                settings
+                    .enabled()
+                    .then_some(Action::Show(Modal::ChargingFan)),
             ));
         }
     }
     if state.dirty() {
         body = body.push(ui::entry(
+            ui::Icon::File,
             "Review draft",
             "Unsaved changes",
             Some(Action::Show(Modal::FanReview)),
@@ -600,7 +612,7 @@ pub(super) fn graph(settings: &SettingsUi) -> ui::Ui<'_> {
         ]
         .align_y(Vertical::Top),
         row![
-            ui::section("FAN SPEED"),
+            ui::section(ui::Icon::Fan, "FAN SPEED"),
             Space::with_width(Fill),
             ui::note(temp)
         ],
@@ -632,7 +644,10 @@ pub(super) fn footer(settings: &SettingsUi) -> Option<ui::Ui<'_>> {
         row![
             column![
                 row![
-                    ui::section(format!("POINT {} / {}", state.point + 1, points.len())),
+                    ui::section(
+                        ui::Icon::Aim,
+                        format!("POINT {} / {}", state.point + 1, points.len())
+                    ),
                     ui::note(if state.keyboard_edit {
                         "Arrows adjust · Esc stops"
                     } else {
@@ -670,28 +685,28 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
     let ready = !settings.busy();
     match modal {
         Modal::FanCurves => ui::modal("Fan curve", ui::list(column(state.draft.curves.iter().map(|(key, curve)| {
-            ui::entry(&curve.label, if state.selected == *key { "✓" } else { "" }, Some(Action::FanSelectCurve(key.clone())))
+            ui::entry(ui::Icon::Radio(state.selected == *key), &curve.label, "", Some(Action::FanSelectCurve(key.clone())))
         })))),
         Modal::FanOptions => {
             let settings = &state.draft.response;
-            let mut options = column![ui::section("CURVE"),
-                ui::entry("Choose curve", &curve.label, Some(Action::Show(Modal::FanCurves))),
-                ui::toggle("Fan stop", state.stop_temp().is_some(), ready.then_some(Action::FanToggleStop)),
+            let mut options = column![ui::section(ui::Icon::Fan, "CURVE"),
+                ui::entry(ui::Icon::Fan, "Choose curve", &curve.label, Some(Action::Show(Modal::FanCurves))),
+                ui::toggle(ui::Icon::Fan, "Fan stop", state.stop_temp().is_some(), ready.then_some(Action::FanToggleStop)),
             ].spacing(9);
             if let Some(temp) = state.stop_temp() {
                 options = options.push(setting("Stop until", temp.clamp(0, 119) as u16, 0, 119, " °C", ready, |v| Action::FanSet(FanField::StopTemp, v)));
             }
-            options = options.push(ui::section("SHARED FAN RESPONSE"))
+            options = options.push(ui::section(ui::Icon::Gauge, "SHARED FAN RESPONSE"))
                 .push(setting("Minimum fan speed", pwm_percent(state.floor()), 0, 100, "%", ready && !state.stopped(), |v| Action::FanSet(FanField::Floor, v)));
             if state.stopped() { options = options.push(ui::note("A curve has fan stop enabled. The shared minimum is 0%.")); }
             options = options.push(setting("Ramp up per tick", settings.ramp_up.into(), 1, 255, " PWM", ready, |v| Action::FanSet(FanField::RampUp, v)))
                 .push(setting("Ramp down per tick", settings.ramp_down.into(), 1, 255, " PWM", ready, |v| Action::FanSet(FanField::RampDown, v)))
                 .push(setting("Smoothing", (settings.smoothing * 100.0).round() as u16, 0, 99, "%", ready, |v| Action::FanSet(FanField::Smoothing, v)))
-                .push(ui::section("MANAGE CURVES"))
-                .push(ui::entry("Create a copy", "", ready.then_some(Action::Show(Modal::FanCopy))))
-                .push(ui::entry("Reset factory points", "", (ready && state.factory.curves.contains_key(&state.selected)).then_some(Action::FanResetPoints)))
-                .push(ui::entry("Delete this curve", "", (ready && state.deletable()).then_some(Action::Show(Modal::FanDelete))));
-            if state.dirty() { options = options.push(ui::entry("Review draft", "Unsaved changes", Some(Action::Show(Modal::FanReview)))); }
+                .push(ui::section(ui::Icon::Layers, "MANAGE CURVES"))
+                .push(ui::entry(ui::Icon::Copy, "Create a copy", "", ready.then_some(Action::Show(Modal::FanCopy))))
+                .push(ui::entry(ui::Icon::Reset, "Reset factory points", "", (ready && state.factory.curves.contains_key(&state.selected)).then_some(Action::FanResetPoints)))
+                .push(ui::entry(ui::Icon::Trash, "Delete this curve", "", (ready && state.deletable()).then_some(Action::Show(Modal::FanDelete))));
+            if state.dirty() { options = options.push(ui::entry(ui::Icon::File, "Review draft", "Unsaved changes", Some(Action::Show(Modal::FanReview)))); }
             ui::modal("Options", ui::list(options))
         }
         Modal::FanExact => {
@@ -699,7 +714,7 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
             let below_floor = curve.points.iter().any(|&(_, pwm)| pwm < state.floor());
             let mut content = column![
                 row![ui::action("Previous point", (state.point > 0).then_some(Action::FanSelectPoint(state.point.saturating_sub(1)))),
-                    container(ui::section(format!("POINT {} / {}", state.point + 1, curve.points.len()))).center_x(Fill),
+                    container(ui::section(ui::Icon::Aim, format!("POINT {} / {}", state.point + 1, curve.points.len()))).center_x(Fill),
                     ui::action("Next point", (state.point + 1 < curve.points.len()).then_some(Action::FanSelectPoint(state.point + 1)))].align_y(Vertical::Center),
                 row![column![ui::muted("Temperature · °C"), input(0, "0–120 °C")].spacing(6), column![ui::muted("Speed · raw PWM"), input(1, "0–255 PWM")].spacing(6)].spacing(18),
                 row![ui::action("Apply point", ready.then_some(Action::FanSetExact)), ui::action("Add point", (ready && curve.points.len() < 121).then_some(Action::FanAddPoint)),
@@ -732,7 +747,7 @@ fn setting<'a>(
 ) -> ui::Ui<'a> {
     column![
         row![
-            ui::label(label),
+            ui::row_label(ui::Icon::Sliders, label),
             Space::with_width(Fill),
             ui::note(format!("{value}{unit}"))
         ],

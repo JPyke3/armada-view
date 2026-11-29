@@ -48,7 +48,7 @@ GitHub Actions builds both packages on pushes and pull requests. Publishing a Gi
 
 Open the corner **Controls** button and choose **Performance**. Frame pacing shows the last 12 seconds of fresh frame-time samples. Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. A reading that the device does not report stays blank. Periodic samples cannot provide per-frame percentiles, so the MangoHUD feed does not fill in P99 or 1% low.
 
-Armada View reads [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging), not Steam's Gamescope frame feed. Put each game's logs in its own app ID directory so Armada View does not reuse data from another game.
+Armada View can read real app-frame intervals from the [optional MangoApp exporter](integration/mangohud/README.md). Stock MangoApp does not export those intervals to a second client. You can also use [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging). Put each game's logs in its own app ID directory so Armada View does not reuse data from another game.
 
 1. Create `~/.local/share/armada-view/mangohud/<appid>`. Replace `<appid>` with the game's Steam app ID.
 2. Add these options to the game's MangoHUD configuration. Replace the example app ID with yours. Expand `~` if your MangoHUD version does not expand it.

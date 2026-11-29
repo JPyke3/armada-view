@@ -12,14 +12,16 @@ mod logo;
 mod navigation;
 mod performance;
 mod screens;
+mod scroll;
 mod settings;
 mod status;
+mod steam;
 mod style;
 
 use armada_view_core::{
-    artwork_screen, observe, parse_manifest_name, parse_running_app, parse_selection, visible,
-    AppId, ArtPresence, ArtworkScreen, GameName, Host, Selection, VisiblePhase, BOTTOM_ENV_FILE,
-    FEED_FILE, THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH,
+    artwork_screen, observe, parse_manifest_name, parse_selection, visible, AppId, ArtPresence,
+    ArtworkScreen, GameName, Host, Selection, VisiblePhase, BOTTOM_ENV_FILE, FEED_FILE,
+    THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH,
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::application::{Appearance, DefaultStyle};
@@ -78,6 +80,9 @@ struct Shell {
     status: status::Status,
     window_size: iced::Size,
     paths: Paths,
+    library_poll: Option<Instant>,
+    library_pending: bool,
+    running_game: Option<(AppId, Option<GameName>)>,
     last_error: Option<String>,
 }
 
@@ -94,7 +99,9 @@ enum DeviceEnv {
     ArmadaCommand,
 }
 
+#[derive(Debug, Clone)]
 struct LibraryFrame {
+    running: Option<(AppId, Option<GameName>)>,
     screen: ArtworkScreen,
     hero: Option<PathBuf>,
     logo: Option<(PathBuf, fs::Metadata)>,
@@ -127,11 +134,14 @@ impl Shell {
             status: status::Status::default(),
             window_size,
             paths: Paths::from_env(),
+            library_poll: None,
+            library_pending: false,
+            running_game: None,
             last_error: None,
         };
         shell.refresh();
-        let load_apps = apps::Apps::load();
-        (shell, load_apps)
+        let tasks = Task::batch([apps::Apps::load(), shell.poll_library()]);
+        (shell, tasks)
     }
 
     fn title(state: &Self) -> String {
@@ -153,8 +163,18 @@ impl Shell {
         match message {
             Message::Poll => {
                 state.refresh();
-                if state.navigation.screen() == Screen::Settings {
-                    return state.control.poll();
+                let library = state.poll_library();
+                return if state.navigation.screen() == Screen::Settings {
+                    Task::batch([library, state.control.poll()])
+                } else {
+                    library
+                };
+            }
+            Message::Library(result) => {
+                state.library_pending = false;
+                match result {
+                    Ok(frame) => state.apply_library(frame),
+                    Err(error) => state.note_error(error),
                 }
             }
             Message::Activity { wake } if wake || !state.idle.is_ambient() => {
@@ -277,7 +297,10 @@ impl Shell {
             Screen::Performance => Some(performance::performance(
                 &state.performance,
                 size,
-                game_name(&state.artwork),
+                state
+                    .running_game
+                    .as_ref()
+                    .and_then(|(_, name)| name.as_ref().map(GameName::as_str)),
             )),
             Screen::Settings => Some(state.control.view(
                 host,
@@ -346,6 +369,7 @@ impl Shell {
                         label,
                         logo.map(|logo| &logo.active),
                         self.layout_size(),
+                        self.running_game.is_some(),
                     );
                 }
                 name_only(label, logo.is_some())
@@ -383,31 +407,19 @@ impl Shell {
     fn refresh(&mut self) {
         let previous = visible(&self.host);
         let host = load_host(&self.paths);
-        let library = load_library(&self.paths);
         let mut errors = Vec::new();
         match host {
             Ok(host) => self.host = host,
             Err(err) => errors.push(err),
         }
-        match library {
-            Ok(frame) => {
-                if game_id(&self.artwork) != game_id(&frame.screen) {
-                    self.performance
-                        .set_game(game_id(&frame.screen).map(AppId::get));
-                }
-                if self.artwork != frame.screen {
-                    self.control.sync_game(game_id(&frame.screen).map(|id| {
-                        (
-                            id.to_string(),
-                            game_name(&frame.screen).map_or_else(|| id.to_string(), str::to_owned),
-                        )
-                    }));
-                }
-                self.artwork = frame.screen;
-                self.hero = frame.hero;
-                self.logo.refresh(frame.logo);
+        if let Some(path) = &self.paths.selection {
+            let library = fixture_selection(path).and_then(|selected| {
+                load_library(&self.paths.steam_root, selected, Selection::None)
+            });
+            match library {
+                Ok(frame) => self.apply_library(frame),
+                Err(err) => errors.push(err),
             }
-            Err(err) => errors.push(err),
         }
         if errors.is_empty() {
             self.last_error = None;
@@ -432,6 +444,58 @@ impl Shell {
         self.performance.poll(now, showing_performance);
     }
 
+    fn poll_library(&mut self) -> Task<Message> {
+        let now = Instant::now();
+        if self.paths.selection.is_some()
+            || self.library_pending
+            || visible(&self.host) != VisiblePhase::Presenting
+            || self
+                .library_poll
+                .is_some_and(|since| now.duration_since(since) < Duration::from_millis(750))
+        {
+            return Task::none();
+        }
+        self.library_poll = Some(now);
+        self.library_pending = true;
+        let root = self.paths.steam_root.clone();
+        Task::perform(
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let running = steam::running_app(&root)?;
+                    let browsing = if running == Selection::None {
+                        steam::browsing_app()
+                    } else {
+                        Selection::None
+                    };
+                    load_library(&root, running, browsing)
+                })
+                .await
+                .map_err(|err| err.to_string())?
+            },
+            Message::Library,
+        )
+    }
+
+    fn apply_library(&mut self, frame: LibraryFrame) {
+        if self.running_game != frame.running {
+            self.performance
+                .set_game(frame.running.as_ref().map(|(id, _)| id.get()));
+            self.control.sync_game(
+                frame
+                    .running
+                    .as_ref()
+                    .map(|(id, name)| (id.to_string(), caption(id, name))),
+            );
+            self.running_game = frame.running;
+        }
+        if self.artwork != frame.screen {
+            self.idle.interact(Instant::now());
+        }
+        self.artwork = frame.screen;
+        self.hero = frame.hero;
+        self.logo.refresh(frame.logo);
+    }
+
     fn note_error(&mut self, err: String) {
         if self.last_error.as_deref() != Some(err.as_str()) {
             eprintln!("armada-view: {err}");
@@ -443,6 +507,7 @@ impl Shell {
 #[derive(Debug, Clone)]
 enum Message {
     Poll,
+    Library(Result<LibraryFrame, String>),
     Activity { wake: bool },
     Navigate(Action),
     SetAmbientTimeout(NonZeroU64),
@@ -501,6 +566,7 @@ fn hero<'a>(
     label: String,
     logo: Option<&image::Handle>,
     size: iced::Size,
+    playing: bool,
 ) -> Element<'a, Message> {
     let picture = image::Image::new(image::Handle::from_path(path))
         .content_fit(ContentFit::Cover)
@@ -526,10 +592,14 @@ fn hero<'a>(
     };
     let caption = container(
         column![
-            text("N O W   P L A Y I N G")
-                .size(24.0 * scale)
-                .font(style::SEMIBOLD)
-                .color(style::INK),
+            text(if playing {
+                "N O W   P L A Y I N G"
+            } else {
+                "S T E A M   L I B R A R Y"
+            })
+            .size(24.0 * scale)
+            .font(style::SEMIBOLD)
+            .color(style::INK),
             title,
         ]
         .spacing(28.0 * scale),
@@ -547,22 +617,6 @@ fn caption(id: &AppId, name: &Option<GameName>) -> String {
     match name {
         Some(name) => name.as_str().to_string(),
         None => id.to_string(),
-    }
-}
-
-fn game_id(screen: &ArtworkScreen) -> Option<AppId> {
-    match screen {
-        ArtworkScreen::Shown { id, .. } | ArtworkScreen::MissingArt { id, .. } => Some(*id),
-        ArtworkScreen::NoGame => None,
-    }
-}
-
-fn game_name(screen: &ArtworkScreen) -> Option<&str> {
-    match screen {
-        ArtworkScreen::Shown { name, .. } | ArtworkScreen::MissingArt { name, .. } => {
-            name.as_ref().map(GameName::as_str)
-        }
-        ArtworkScreen::NoGame => None,
     }
 }
 
@@ -612,22 +666,31 @@ fn load_host(paths: &Paths) -> Result<Host, String> {
     observe(&device, bottom.as_deref(), feed.as_deref()).map_err(|err| format!("{err:?}"))
 }
 
-fn load_library(paths: &Paths) -> Result<LibraryFrame, String> {
-    let selection = read_selection(paths)?;
-    let selection = fill_name(paths, selection)?;
+fn load_library(
+    root: &Path,
+    running: Selection,
+    browsing: Selection,
+) -> Result<LibraryFrame, String> {
+    let running = fill_name(root, running)?;
+    let selection = if running == Selection::None {
+        fill_name(root, browsing)?
+    } else {
+        running.clone()
+    };
     let (hero, logo) = if let Selection::App { id, .. } = &selection {
-        let cache = paths.steam_root.join("appcache/librarycache");
+        let cache = root.join("appcache/librarycache");
         let app = cache.join(id.to_string());
         let hero = library_asset([
             app.join("library_hero.jpg"),
             app.join("library_hero.png"),
             cache.join(format!("{id}_library_hero.jpg")),
         ])?
+        .or_else(|| logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"]))
         .map(|(path, _)| path);
         let logo = library_asset([app.join("logo.png"), cache.join(format!("{id}_logo.png"))])
             .ok()
             .flatten()
-            .or_else(|| logo::find_hashed(&app));
+            .or_else(|| logo::find_hashed(&app, &["logo.png"]));
         (hero, logo)
     } else {
         (None, None)
@@ -638,33 +701,28 @@ fn load_library(paths: &Paths) -> Result<LibraryFrame, String> {
         ArtPresence::Absent
     };
     Ok(LibraryFrame {
+        running: match running {
+            Selection::App { id, name } => Some((id, name)),
+            Selection::None => None,
+        },
         screen: artwork_screen(selection, art),
         hero,
         logo,
     })
 }
 
-fn read_selection(paths: &Paths) -> Result<Selection, String> {
-    if let Some(path) = &paths.selection {
-        return match read_text(path)? {
-            Some(text) => parse_selection(&text).map_err(|err| format!("selection: {err:?}")),
-            None => Ok(Selection::None),
-        };
-    }
-    let path = paths.steam_root.join("registry.vdf");
-    match read_text(&path)? {
-        Some(text) => parse_running_app(&text).map_err(|err| format!("registry: {err:?}")),
+fn fixture_selection(path: &Path) -> Result<Selection, String> {
+    match read_text(path)? {
+        Some(text) => parse_selection(&text).map_err(|err| format!("selection: {err:?}")),
         None => Ok(Selection::None),
     }
 }
 
-fn fill_name(paths: &Paths, selection: Selection) -> Result<Selection, String> {
+fn fill_name(root: &Path, selection: Selection) -> Result<Selection, String> {
     let Selection::App { id, name: None } = selection else {
         return Ok(selection);
     };
-    let path = paths
-        .steam_root
-        .join(format!("steamapps/appmanifest_{id}.acf"));
+    let path = root.join(format!("steamapps/appmanifest_{id}.acf"));
     match read_text(&path)? {
         Some(text) => Ok(Selection::App {
             id,

@@ -1,0 +1,128 @@
+diff --git a/src/app/armada_view_frames.h b/src/app/armada_view_frames.h
+new file mode 100644
+index 0000000..32d6681
+--- /dev/null
++++ b/src/app/armada_view_frames.h
+@@ -0,0 +1,78 @@
++#pragma once
++
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <deque>
++#include <filesystem>
++#include <string>
++#include <sys/stat.h>
++#include <unistd.h>
++
++class ArmadaViewFrames {
++public:
++    bool enabled() const { return !root.empty(); }
++
++    void sample(uint32_t app, uint64_t duration_ns) {
++        if (app == 0 || app == 769 || duration_ns == 0 || duration_ns > 5'000'000'000ULL)
++            return;
++        const auto now = std::chrono::duration_cast<std::chrono::nanoseconds>(
++            std::chrono::steady_clock::now().time_since_epoch()).count();
++        if (app != current_app || (!samples.empty() && now - samples.back().at > 3'000'000'000LL)) {
++            current_app = app;
++            samples.clear();
++            next_write = 0;
++        }
++        samples.push_back({now, duration_ns});
++        while (samples.size() > 3000 || now - samples.front().at > 12'000'000'000LL)
++            samples.pop_front();
++        if (now < next_write)
++            return;
++        next_write = now + 500'000'000LL;
++        publish();
++    }
++
++private:
++    struct Sample { int64_t at; uint64_t duration_ns; };
++    std::deque<Sample> samples;
++    const std::filesystem::path root = output_dir();
++    uint32_t current_app = 0;
++    int64_t next_write = 0;
++
++    static std::filesystem::path output_dir() {
++        const char *runtime = std::getenv("XDG_RUNTIME_DIR");
++        const char *enabled = std::getenv("ARMADA_VIEW_FRAME_EXPORT");
++        if (!runtime || runtime[0] != '/' || !enabled || std::string(enabled) != "1")
++            return {};
++        return std::filesystem::path(runtime) / "armada-view-frames";
++    }
++
++    void publish() const {
++        const auto directory = root / std::to_string(current_app);
++        std::error_code error;
++        std::filesystem::create_directories(directory, error);
++        if (error)
++            return;
++        const auto path = directory / "gamescope.csv";
++        auto pending = (directory / ".gamescope.XXXXXX").string();
++        const int descriptor = mkstemp(pending.data());
++        if (descriptor < 0)
++            return;
++        FILE *const stream = fdopen(descriptor, "w");
++        if (!stream) {
++            close(descriptor);
++            unlink(pending.c_str());
++            return;
++        }
++        fputs("fps,frametime,elapsed\n", stream);
++        for (const auto &sample : samples)
++            fprintf(stream, ",%llu.%06llu,%lld\n",
++                    static_cast<unsigned long long>(sample.duration_ns / 1'000'000),
++                    static_cast<unsigned long long>(sample.duration_ns % 1'000'000),
++                    static_cast<long long>(sample.at));
++        const bool complete = !ferror(stream);
++        if (fclose(stream) != 0 || !complete || rename(pending.c_str(), path.c_str()) != 0)
++            unlink(pending.c_str());
++    }
++};
+diff --git a/src/app/main.cpp b/src/app/main.cpp
+index c1cdeed..3d32dce 100644
+--- a/src/app/main.cpp
++++ b/src/app/main.cpp
+@@ -17,6 +17,7 @@
+ #include "notify.h"
+ #include "mangoapp.h"
+ #include "mangoapp_proto.h"
++#include "armada_view_frames.h"
+ #include <GLFW/glfw3.h>
+ #ifdef __linux__
+ #include "implot.h"
+@@ -181,6 +182,7 @@ static void msg_read_thread(){
+     const struct mangoapp_msg_v1 *mangoapp_v1 = (const struct mangoapp_msg_v1*) raw_msg;
+ 
+     uint32_t previous_game_pid = 0;
++    ArmadaViewFrames armada_view_frames;
+ 
+     while (1){
+         // make sure that the message recieved is compatible
+@@ -216,14 +218,20 @@ static void msg_read_thread(){
+                     // msgrcv counts the payload without the leading message type.
+                     HUDElements.g_upscaler = msg_size >= offsetof(mangoapp_msg_v1, upscaler) + sizeof(mangoapp_v1->upscaler) - sizeof(long)
+                         ? mangoapp_v1->upscaler : -1;
+-                    if (!real_params->enabled[OVERLAY_PARAM_ENABLED_mangoapp_steam]){
+-                        steam_focused = get_prop("GAMESCOPE_FOCUSED_APP_GFX") == 769;
++                    const bool hide_over_steam = !real_params->enabled[OVERLAY_PARAM_ENABLED_mangoapp_steam];
++                    const auto focused_app = hide_over_steam || armada_view_frames.enabled()
++                        ? get_prop("GAMESCOPE_FOCUSED_APP_GFX") : 0;
++                    if (hide_over_steam){
++                        steam_focused = focused_app == 769;
+                     } else {
+                         steam_focused = false;
+                     }
+ 
+-                    if (msg_size > offsetof(mangoapp_msg_v1, latency_ns))
++                    if (msg_size > offsetof(mangoapp_msg_v1, latency_ns)) {
+                         gamescope_frametime(mangoapp_v1->app_frametime_ns, mangoapp_v1->latency_ns);
++                        if (armada_view_frames.enabled())
++                            armada_view_frames.sample(focused_app, mangoapp_v1->app_frametime_ns);
++                    }
+ 
+                     if (should_new_frame)
+                     {

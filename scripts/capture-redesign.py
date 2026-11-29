@@ -173,6 +173,13 @@ def walkthrough(d, work, stack):
             d.shot("stick-lighting-edited")
             d.click(106, 994)
         if name == "displays":
+            d.click(650, 255)
+            d.shot("brightness-editor")
+            d.drag(790, 320, 580, 320)
+            d.shot("brightness-edited")
+            d.drag(580, 320, 840, 320)
+            d.shot("brightness-edited-again")
+            d.click(1115, 195)
             d.click(650, 480)
             d.shot("bottom-display-info")
             d.click(106, 994)
@@ -189,9 +196,11 @@ def walkthrough(d, work, stack):
     d.expect("No game")
     d.shot("no-game")
     writes = (d.output / "control-fixture.log").read_text()
-    for method in ("set_rgb", "save_fan_curves"):
+    for method in ("set_rgb", "save_fan_curves", "set_bottom_screen_brightness"):
         if f"\n{method} " not in writes:
             raise RuntimeError(f"No {method} request reached the control fixture")
+    if writes.count("\nset_bottom_screen_brightness ") < 2:
+        raise RuntimeError("The brightness fixture did not receive repeated edits")
 
 
 def capture(args):

@@ -1,6 +1,7 @@
 mod launch;
 mod touch;
 
+use crate::scroll;
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
 use crate::Message;
 use freedesktop_desktop_entry::{default_paths, DesktopEntry, Iter};
@@ -267,12 +268,9 @@ impl Apps {
         .spacing(12)
         .padding([0, 20]);
         container(
-            column![
-                title,
-                scrollable(touch::scrollable_buttons(rows.into())).style(scroll_style)
-            ]
-            .spacing(14)
-            .padding(24),
+            column![title, scroll::vertical(rows.into()).width(Fill)]
+                .spacing(14)
+                .padding(24),
         )
         .width(696)
         .max_height(744)
@@ -565,14 +563,10 @@ fn grid<'a>(apps: &[&'a AppTile]) -> Element<'a, Message> {
     }))
     .spacing(4)
     .width(Fill);
-    scrollable(touch::scrollable_buttons(rows.into()))
+    scroll::vertical(rows.into())
         .id(scrollable::Id::new(GRID))
         .width(Fill)
         .height(Fill)
-        .direction(scrollable::Direction::Vertical(
-            scrollable::Scrollbar::new().width(8).scroller_width(8),
-        ))
-        .style(scroll_style)
         .into()
 }
 
@@ -717,13 +711,6 @@ fn button_ink(status: button::Status, idle: Option<Color>, radius: f32) -> butto
         border: border::rounded(radius),
         ..button::Style::default()
     }
-}
-
-fn scroll_style(theme: &iced::Theme, status: scrollable::Status) -> scrollable::Style {
-    let mut style = scrollable::default(theme, status);
-    style.vertical_rail.background = None;
-    style.vertical_rail.scroller.color = OUTLINE;
-    style
 }
 
 fn app_count(count: usize) -> String {

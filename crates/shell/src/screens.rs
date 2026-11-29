@@ -1,8 +1,12 @@
 mod cooling;
 mod drag;
 mod lighting;
+mod live;
 mod profiles;
 mod ui;
+
+use live::Live;
+use ui::Icon;
 
 use crate::{
     style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD},
@@ -15,6 +19,9 @@ use iced::{alignment::Vertical, border, Element, Fill, Size, Task};
 use serde_json::{json, Value};
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
+
+const LIGHT_WRITE_INTERVAL: Duration = Duration::from_millis(200);
+const MIN_BOTTOM_BRIGHTNESS: u16 = 1;
 
 const TIMEOUTS: [(u64, &str); 5] = [
     (15, "15 sec"),
@@ -79,7 +86,8 @@ impl Page {
 pub enum Modal {
     Choices(Choices),
     Confirm(&'static str, &'static str, &'static str, Scalar, Value),
-    Percent(&'static str, Scalar),
+    Brightness,
+    ChargingFan,
     PowerReset,
     FanCurves,
     FanOptions,
@@ -116,7 +124,6 @@ pub enum Scalar {
     GyroOrientation,
     Controller,
     Desktop,
-    Brightness,
     ChargingPwm,
     BottomSession,
 }
@@ -133,7 +140,6 @@ impl Scalar {
             Self::GyroOrientation => Method::SetGyroOrientation,
             Self::Controller => Method::SetControllerType,
             Self::Desktop => Method::SetDesktopMode,
-            Self::Brightness => Method::SetBottomScreenBrightness,
             Self::ChargingPwm => Method::SetChargingFanPwm,
             Self::BottomSession => Method::SetBottomScreenEnabled,
         }
@@ -150,7 +156,6 @@ impl Scalar {
             Self::GyroOrientation => &["gyro", "orientation"],
             Self::Controller => &["controllerType"],
             Self::Desktop => &["desktopMode"],
-            Self::Brightness => &["bottomScreenBrightness"],
             Self::ChargingPwm => &["chargingFanPwm"],
             Self::BottomSession => &["bottomScreenEnabled"],
         }
@@ -158,7 +163,6 @@ impl Scalar {
 
     fn accepts(self, value: &Value) -> bool {
         match self {
-            Self::Brightness => value.as_u64().is_some_and(|n| n <= 100),
             Self::ChargingPwm => value.as_u64().is_some_and(|n| n <= 255),
             Self::Sleep | Self::GyroOrientation | Self::Controller | Self::Desktop => {
                 value.as_str().is_some_and(|s| !s.is_empty())
@@ -184,11 +188,13 @@ pub enum Action {
     PercentEdit(u16),
     PercentCommit,
     PercentCancel,
+    BrightnessEdit(u16),
+    BrightnessEnd,
     ResetPower,
     SetProfile(String),
     LightingEdit(lighting::Channel, u16),
-    LightingCommit,
-    LightingCancel,
+    LightingCommit(lighting::Channel),
+    LightingCancel(lighting::Channel),
     LightingToggle(bool),
     FanSelectCurve(String),
     FanSelectPoint(usize),
@@ -220,6 +226,7 @@ enum Job {
     SaveFans,
     Lighting,
     SaveLighting,
+    Brightness,
     Scalar(Scalar),
     SleepLogs,
     Games,
@@ -232,7 +239,12 @@ impl Job {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::SaveFans | Self::SaveLighting | Self::Scalar(_) | Self::Power | Self::Reapply
+            Self::SaveFans
+                | Self::SaveLighting
+                | Self::Brightness
+                | Self::Scalar(_)
+                | Self::Power
+                | Self::Reapply
         )
     }
 }
@@ -250,8 +262,11 @@ pub struct SettingsUi {
     pending: Option<Job>,
     generation: u64,
     cooling: Option<cooling::Cooling>,
-    lighting: Option<lighting::Lighting>,
-    lighting_draft: Option<lighting::Lighting>,
+    lighting: Option<Live<lighting::Lighting>>,
+    lighting_draft: Option<(lighting::Channel, lighting::Lighting)>,
+    brightness: Option<Live<u16>>,
+    brightness_preview: Option<u16>,
+    light_write_at: Option<Instant>,
     percent: Option<u16>,
     profile: String,
     running_game: Option<(String, String)>,
@@ -292,7 +307,10 @@ impl SettingsUi {
     }
 
     pub fn can_close(&mut self) -> bool {
-        if self.pending.is_some_and(Job::writes) {
+        if self.dismiss_brightness()
+            || self.pending.is_some_and(Job::writes)
+            || self.light_write_queued()
+        {
             return false;
         }
         if self.modal.take().is_some() {
@@ -307,7 +325,10 @@ impl SettingsUi {
     }
 
     pub fn back(&mut self) {
-        if self.pending.is_some_and(Job::writes) {
+        if self.dismiss_brightness()
+            || self.pending.is_some_and(Job::writes)
+            || self.light_write_queued()
+        {
             return;
         }
         self.error = None;
@@ -340,13 +361,14 @@ impl SettingsUi {
         self.pending.is_some()
     }
     fn enabled(&self) -> bool {
-        !self.busy() && !self.locked
+        !self.busy() && !self.locked && !self.light_write_queued()
     }
 
     pub fn poll(&mut self) -> Task<Message> {
         let now = Instant::now();
+        let write = self.flush_light();
         if self.busy() || self.probe_pending || self.probe_at.is_some_and(|at| at > now) {
-            return Task::none();
+            return write;
         }
         self.probe_pending = true;
         self.probe_at = Some(now + Duration::from_secs(3));
@@ -355,6 +377,49 @@ impl SettingsUi {
             rpc(|client| client.call(Method::GetCurrentTemp, Vec::new())),
             move |reply| ui::msg(Action::ProbeReply(session, reply)),
         )
+    }
+
+    fn dismiss_brightness(&mut self) -> bool {
+        if matches!(self.modal, Some(Modal::Brightness)) {
+            self.modal = None;
+            self.brightness_preview = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn bottom_brightness(&self) -> Option<u16> {
+        if !self.flag("bottomScreenBrightnessSupported") || !self.flag("bottomScreenActive") {
+            return None;
+        }
+        brightness_value(&self.config["bottomScreenBrightness"])
+    }
+
+    fn light_write_queued(&self) -> bool {
+        self.brightness.as_ref().is_some_and(Live::queued)
+            || self.lighting.as_ref().is_some_and(Live::queued)
+    }
+
+    fn flush_light(&mut self) -> Task<Message> {
+        let now = Instant::now();
+        if self.busy() || self.locked || self.light_write_at.is_some_and(|at| at > now) {
+            return Task::none();
+        }
+        let (job, method, args) =
+            if let Some(value) = self.brightness.as_mut().and_then(Live::start) {
+                (
+                    Job::Brightness,
+                    Method::SetBottomScreenBrightness,
+                    vec![json!(value)],
+                )
+            } else if let Some(value) = self.lighting.as_mut().and_then(Live::start) {
+                (Job::SaveLighting, Method::SetRgb, value.args())
+            } else {
+                return Task::none();
+            };
+        self.light_write_at = Some(now + LIGHT_WRITE_INTERVAL);
+        self.send(job, method, args)
     }
 
     fn enter_lock(&mut self) {
@@ -440,6 +505,31 @@ impl SettingsUi {
             self.enter_lock();
             return Task::none();
         }
+        match job {
+            Job::Brightness => {
+                let applied = result.ok().as_ref().and_then(brightness_value);
+                if let Some(value) = applied {
+                    self.config["bottomScreenBrightness"] = json!(value);
+                } else {
+                    self.brightness_preview = None;
+                }
+                if let Some(editor) = &mut self.brightness {
+                    editor.finish(applied);
+                }
+                return self.flush_light();
+            }
+            Job::SaveLighting => {
+                let applied = result.and_then(lighting::Lighting::parse).ok();
+                if applied.is_none() {
+                    self.lighting_draft = None;
+                }
+                if let Some(editor) = &mut self.lighting {
+                    editor.finish(applied);
+                }
+                return self.flush_light();
+            }
+            _ => {}
+        }
         let result = result.and_then(|value| match job {
             Job::Config | Job::Power => {
                 if value.is_object() {
@@ -471,10 +561,11 @@ impl SettingsUi {
                 self.cooling = Some(updated);
                 Ok(())
             }
-            Job::Lighting | Job::SaveLighting => {
-                self.lighting = Some(lighting::Lighting::parse(value)?);
+            Job::Lighting => {
+                self.lighting = Some(Live::new(lighting::Lighting::parse(value)?));
                 Ok(())
             }
+            Job::Brightness | Job::SaveLighting => unreachable!(),
             Job::Scalar(scalar) => {
                 if scalar.accepts(&value) {
                     let Some((last, parents)) = scalar.path().split_last() else {
@@ -516,9 +607,6 @@ impl SettingsUi {
                 }
             }
         });
-        if job == Job::SaveLighting {
-            self.lighting_draft = None;
-        }
         if let Err(error) = result {
             if job == Job::Games {
                 self.games = Some(Value::Null);
@@ -554,7 +642,23 @@ impl SettingsUi {
             }
             _ => {}
         }
-        if self.locked || self.pending.is_some_and(Job::writes) {
+        if self.locked {
+            return Task::none();
+        }
+        match action {
+            Action::Dismiss if self.dismiss_brightness() => return self.flush_light(),
+            Action::BrightnessEdit(value) => return self.edit_brightness(value),
+            Action::BrightnessEnd => {
+                self.brightness_preview = None;
+                return self.flush_light();
+            }
+            Action::LightingEdit(..)
+            | Action::LightingCancel(_)
+            | Action::LightingCommit(_)
+            | Action::LightingToggle(_) => return self.edit_lighting(action),
+            _ => {}
+        }
+        if self.pending.is_some_and(Job::writes) || self.light_write_queued() {
             return Task::none();
         }
         if self.busy()
@@ -598,6 +702,13 @@ impl SettingsUi {
             }
             Action::Show(modal) => {
                 self.percent = None;
+                if matches!(modal, Modal::Brightness) {
+                    let Some(value) = self.bottom_brightness() else {
+                        return Task::none();
+                    };
+                    self.brightness = Some(Live::new(value));
+                    self.brightness_preview = None;
+                }
                 if matches!(modal, Modal::FanExact) {
                     if let Some(fans) = &mut self.cooling {
                         fans.sync_point();
@@ -622,43 +733,14 @@ impl SettingsUi {
             Action::PercentEdit(value) => self.percent = Some(value.min(100)),
             Action::PercentCancel => self.percent = None,
             Action::PercentCommit => {
-                if let (Some(Modal::Percent(_, scalar)), Some(percent)) =
+                if let (Some(Modal::ChargingFan), Some(percent)) =
                     (&self.modal, self.percent.take())
                 {
-                    let value = if *scalar == Scalar::ChargingPwm {
-                        (percent * 255 + 50) / 100
-                    } else {
-                        percent
-                    };
-                    return self.set_scalar(*scalar, json!(value));
+                    return self.set_scalar(Scalar::ChargingPwm, json!((percent * 255 + 50) / 100));
                 }
             }
             Action::ResetPower => return self.write_power(profiles::PowerEdit::Reset, Value::Null),
             Action::SetProfile(key) => self.profile = key,
-            Action::LightingEdit(channel, value) => {
-                if let Some(state) = self.lighting.as_ref().filter(|state| state.enabled()) {
-                    self.lighting_draft
-                        .get_or_insert_with(|| state.clone())
-                        .set(channel, value);
-                }
-            }
-            Action::LightingCancel => self.lighting_draft = None,
-            Action::LightingCommit => {
-                if let Some(draft) = self
-                    .lighting_draft
-                    .as_ref()
-                    .filter(|draft| Some(*draft) != self.lighting.as_ref())
-                {
-                    return self.send(Job::SaveLighting, Method::SetRgb, draft.args());
-                }
-                self.lighting_draft = None;
-            }
-            Action::LightingToggle(power) => {
-                if let Some(mut next) = self.lighting.clone() {
-                    next.toggle(power);
-                    return self.send(Job::SaveLighting, Method::SetRgb, next.args());
-                }
-            }
             Action::FanSelectCurve(key) => {
                 if let Some(fans) = &mut self.cooling {
                     fans.select(key);
@@ -771,9 +853,70 @@ impl SettingsUi {
                     return self.read(Job::Reapply, Method::ReapplyPerf);
                 }
             }
-            Action::Reply(_, _) | Action::ProbeReply(_, _) => unreachable!(),
+            Action::Reply(..)
+            | Action::ProbeReply(..)
+            | Action::BrightnessEdit(_)
+            | Action::BrightnessEnd
+            | Action::LightingEdit(..)
+            | Action::LightingCancel(_)
+            | Action::LightingCommit(_)
+            | Action::LightingToggle(_) => unreachable!(),
         }
         Task::none()
+    }
+
+    fn edit_brightness(&mut self, value: u16) -> Task<Message> {
+        if !matches!(self.modal, Some(Modal::Brightness))
+            || !(MIN_BOTTOM_BRIGHTNESS..=100).contains(&value)
+        {
+            return Task::none();
+        }
+        if let Some(editor) = &mut self.brightness {
+            if self.brightness_preview != Some(value) {
+                self.brightness_preview = Some(value);
+                editor.edit(value);
+            }
+        }
+        self.flush_light()
+    }
+
+    fn edit_lighting(&mut self, action: Action) -> Task<Message> {
+        if self.page != Page::Lighting || self.modal.is_some() {
+            return Task::none();
+        }
+        let Some(editor) = &mut self.lighting else {
+            return Task::none();
+        };
+        match action {
+            Action::LightingEdit(channel, value) if editor.value().enabled() => {
+                let (active, draft) = self
+                    .lighting_draft
+                    .get_or_insert_with(|| (channel, editor.value().clone()));
+                if *active == channel {
+                    draft.set(channel, value);
+                }
+            }
+            Action::LightingCommit(channel) | Action::LightingCancel(channel) => {
+                if self
+                    .lighting_draft
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == channel)
+                {
+                    let (_, draft) = self.lighting_draft.take().unwrap();
+                    if matches!(action, Action::LightingCommit(_)) {
+                        editor.edit(draft);
+                    }
+                }
+            }
+            Action::LightingToggle(power) => {
+                self.lighting_draft = None;
+                let mut value = editor.value().clone();
+                value.toggle(power);
+                editor.edit(value);
+            }
+            _ => {}
+        }
+        self.flush_light()
     }
 
     fn set_scalar(&mut self, scalar: Scalar, value: Value) -> Task<Message> {
@@ -794,9 +937,15 @@ impl SettingsUi {
         self.config[field].as_bool().unwrap_or(false)
     }
 
-    fn scalar_toggle<'a>(&self, title: &'a str, scalar: Scalar) -> Option<ui::Ui<'a>> {
+    fn scalar_toggle<'a>(
+        &self,
+        symbol: Icon,
+        title: &'a str,
+        scalar: Scalar,
+    ) -> Option<ui::Ui<'a>> {
         let state = self.scalar(scalar).as_bool()?;
         Some(ui::toggle(
+            symbol,
             title,
             state,
             self.enabled().then_some(Action::Set(scalar, json!(!state))),
@@ -805,11 +954,13 @@ impl SettingsUi {
 
     fn scalar_choice(
         &self,
+        symbol: Icon,
         title: &'static str,
         scalar: Scalar,
         choices: Vec<(Value, String)>,
     ) -> ui::Ui<'static> {
         self.choice(
+            symbol,
             title,
             self.scalar(scalar).clone(),
             choices,
@@ -819,6 +970,7 @@ impl SettingsUi {
 
     fn choice(
         &self,
+        symbol: Icon,
         title: &'static str,
         current: Value,
         options: Vec<(Value, String)>,
@@ -832,6 +984,7 @@ impl SettingsUi {
             .filter(|label| !label.is_empty())
             .unwrap_or_else(|| "Unavailable".into());
         ui::entry(
+            symbol,
             title,
             summary,
             (self.enabled() && !options.is_empty()).then_some(Action::Show(Modal::Choices(
@@ -842,15 +995,6 @@ impl SettingsUi {
                     target,
                 },
             ))),
-        )
-    }
-
-    fn percent_entry(&self, title: &'static str, value: u16, scalar: Scalar) -> ui::Ui<'static> {
-        ui::entry(
-            title,
-            format!("{value}%"),
-            self.enabled()
-                .then_some(Action::Show(Modal::Percent(title, scalar))),
         )
     }
 
@@ -976,20 +1120,26 @@ impl SettingsUi {
         let mut body = column![];
         let targets = options(&self.config["controllerTypes"]);
         if !targets.is_empty() {
-            body =
-                body.push(self.scalar_choice("Controller emulation", Scalar::Controller, targets));
+            body = body.push(self.scalar_choice(
+                Icon::Gamepad,
+                "Controller emulation",
+                Scalar::Controller,
+                targets,
+            ));
         }
         body = body.push(ui::entry(
+            Icon::Aim,
             "Controller calibration",
             "Open Armada Control on the main screen",
             None,
         ));
         if self.config["gyro"]["supported"] == Value::Bool(true) {
-            if let Some(toggle) = self.scalar_toggle("Gyro", Scalar::Gyro) {
+            if let Some(toggle) = self.scalar_toggle(Icon::Gyro, "Gyro", Scalar::Gyro) {
                 body = body.push(toggle);
             }
             if self.scalar(Scalar::Gyro) == &Value::Bool(true) {
                 body = body.push(self.scalar_choice(
+                    Icon::Gyro,
                     "Gyro orientation",
                     Scalar::GyroOrientation,
                     named(&[
@@ -1001,11 +1151,14 @@ impl SettingsUi {
                 ));
             }
         }
-        if let Some(toggle) = self.scalar_toggle("Steam edge-swipe gestures", Scalar::Swipe) {
+        if let Some(toggle) =
+            self.scalar_toggle(Icon::Swipe, "Steam edge-swipe gestures", Scalar::Swipe)
+        {
             body = body.push(toggle);
         }
         if self.flag("rgbSupported") {
             body = body.push(ui::entry(
+                Icon::Lighting,
                 "Stick lighting",
                 "Hue, saturation & brightness",
                 self.enabled().then_some(Action::OpenLighting),
@@ -1016,26 +1169,23 @@ impl SettingsUi {
 
     fn displays(&self) -> ui::Ui<'_> {
         let mut body = column![];
-        if self.flag("bottomScreenBrightnessSupported") && self.flag("bottomScreenActive") {
-            if let Some(level) = self
-                .scalar(Scalar::Brightness)
-                .as_u64()
-                .filter(|&n| n <= 100)
-            {
-                body = body.push(self.percent_entry(
-                    "Bottom display brightness",
-                    level as u16,
-                    Scalar::Brightness,
-                ));
-            }
+        if let Some(level) = self.bottom_brightness() {
+            body = body.push(ui::entry(
+                Icon::Sun,
+                "Bottom display brightness",
+                format!("{level}%"),
+                self.enabled().then_some(Action::Show(Modal::Brightness)),
+            ));
         }
         body = body
             .push(ui::entry(
+                Icon::Moon,
                 "Ambient mode",
                 "Inactivity timeout & wake preview",
                 Some(Action::OpenAmbient),
             ))
             .push(ui::entry(
+                Icon::Display,
                 "Bottom display info",
                 "Device, connector & touch",
                 Some(Action::OpenDevice),
@@ -1048,6 +1198,7 @@ impl SettingsUi {
                     ("Enable the bottom session?", "Changing the experimental bottom session can close this screen. You can also manage it in Armada Control on the main screen.", "Enable bottom session")
                 };
                 body = body.push(ui::toggle(
+                    Icon::Window,
                     "Experimental bottom session",
                     enabled,
                     self.enabled().then_some(Action::Show(Modal::Confirm(
@@ -1062,6 +1213,7 @@ impl SettingsUi {
         }
         if !self.config.is_null() {
             body = body.push(ui::entry(
+                Icon::Gauge,
                 "Refresh calibration",
                 "Check panel support",
                 self.enabled().then_some(Action::OpenCalibration),
@@ -1091,8 +1243,8 @@ impl SettingsUi {
             .and_then(|attr| value["live"][attr].as_i64())
             .map_or_else(|| "Unavailable".into(), |offset| format!("{offset:+}"));
         column![
-            ui::entry("Measured refresh", hz, None),
-            ui::entry("Live panel offset", offset, None),
+            ui::entry(Icon::Gauge, "Measured refresh", hz, None),
+            ui::entry(Icon::Sliders, "Live panel offset", offset, None),
             ui::note(
                 "Use Armada Control on the main screen to adjust, save, or restore calibration."
             )
@@ -1105,15 +1257,20 @@ impl SettingsUi {
         if self.config.is_null() {
             return self.unavailable();
         }
-        let mut body = column![ui::section("SLEEP & DOWNLOADS")];
+        let mut body = column![ui::section(Icon::Moon, "SLEEP & DOWNLOADS")];
         let sleep = options(&self.config["sleepModes"]);
         if !sleep.is_empty() {
-            body = body.push(self.scalar_choice("Sleep mode", Scalar::Sleep, sleep));
+            body = body.push(self.scalar_choice(Icon::Moon, "Sleep mode", Scalar::Sleep, sleep));
         }
         body = body
-            .push(ui::entry("Download while asleep", "Managed by Steam", None))
-            .push(ui::section("CONNECTIONS"));
-        if let Some(toggle) = self.scalar_toggle("SSH", Scalar::Ssh) {
+            .push(ui::entry(
+                Icon::Download,
+                "Download while asleep",
+                "Managed by Steam",
+                None,
+            ))
+            .push(ui::section(Icon::Usb, "CONNECTIONS"));
+        if let Some(toggle) = self.scalar_toggle(Icon::Terminal, "SSH", Scalar::Ssh) {
             body = body.push(toggle);
         }
         if let Some(state) = self.scalar(Scalar::Mtp).as_bool() {
@@ -1129,6 +1286,7 @@ impl SettingsUi {
                 ))
             };
             body = body.push(ui::toggle(
+                Icon::Usb,
                 "USB file transfer",
                 state,
                 self.enabled().then_some(press),
@@ -1136,19 +1294,26 @@ impl SettingsUi {
         }
         let desktop = options(&self.config["desktopModes"]);
         if desktop.len() > 1 {
-            body = body.push(self.scalar_choice("Desktop mode", Scalar::Desktop, desktop));
+            body = body.push(self.scalar_choice(
+                Icon::Window,
+                "Desktop mode",
+                Scalar::Desktop,
+                desktop,
+            ));
         }
-        body = body.push(ui::section("DIAGNOSTICS"));
-        if let Some(toggle) = self.scalar_toggle("Sleep logs", Scalar::SleepLogs) {
+        body = body.push(ui::section(Icon::File, "DIAGNOSTICS"));
+        if let Some(toggle) = self.scalar_toggle(Icon::File, "Sleep logs", Scalar::SleepLogs) {
             body = body.push(toggle);
         }
         body = body
             .push(ui::entry(
+                Icon::Layers,
                 "OS version",
                 version(&self.config, "osVersion"),
                 None,
             ))
             .push(ui::entry(
+                Icon::Cpu,
                 "ABL version",
                 version(&self.config, "ablVersion"),
                 None,
@@ -1159,14 +1324,15 @@ impl SettingsUi {
     fn modal_view<'a>(&'a self, modal: &'a Modal) -> ui::Ui<'a> {
         match modal {
             Modal::Choices(choices) => ui::modal(choices.title, ui::list(column(choices.options.iter().map(|(value, name)| {
-                ui::entry(name, if value == &choices.current { "✓" } else { "" }, Some(Action::Choose(value.clone())))
+                ui::entry(Icon::Radio(value == &choices.current), name, "", Some(Action::Choose(value.clone())))
             })))),
             Modal::Confirm(title, description, button, scalar, value) => ui::modal(*title, column![ui::muted(*description),
                 ui::action(*button, self.enabled().then_some(Action::Set(*scalar, value.clone())))].spacing(18).into()),
-            Modal::Percent(title, scalar) => {
-                let confirmed = self.scalar(*scalar).as_u64().unwrap_or(0);
-                let value = self.percent.unwrap_or(if *scalar == Scalar::ChargingPwm { cooling::pwm_percent(confirmed as u8) } else { confirmed as u16 });
-                ui::modal(*title, column![ui::label(format!("{value}%")), ui::Ui::from(drag::Rail {
+            Modal::Brightness => self.brightness_view(),
+            Modal::ChargingFan => {
+                let confirmed = self.scalar(Scalar::ChargingPwm).as_u64().unwrap_or(0);
+                let value = self.percent.unwrap_or_else(|| cooling::pwm_percent(confirmed as u8));
+                ui::modal("Minimum charging fan speed", column![ui::label(format!("{value}%")), ui::Ui::from(drag::Rail {
                     value, low: 0, high: 100, track: drag::solid_gradient(), enabled: self.enabled(),
                     change: Action::PercentEdit, release: Some(Action::PercentCommit), cancel: Some(Action::PercentCancel),
                 })].spacing(20).into())
@@ -1179,6 +1345,39 @@ impl SettingsUi {
             _ => cooling::modal(self, modal),
         }
     }
+
+    fn brightness_view(&self) -> ui::Ui<'_> {
+        let Some(editor) = &self.brightness else {
+            return self.unavailable();
+        };
+        let value = self.brightness_preview.unwrap_or(*editor.value());
+        ui::editor(
+            "Bottom display brightness",
+            column![
+                ui::label(format!("{value}%")),
+                ui::Ui::from(drag::Rail {
+                    value,
+                    low: MIN_BOTTOM_BRIGHTNESS,
+                    high: 100,
+                    track: drag::solid_gradient(),
+                    enabled: true,
+                    change: Action::BrightnessEdit,
+                    release: Some(Action::BrightnessEnd),
+                    cancel: Some(Action::BrightnessEnd),
+                }),
+                ui::rail_error(
+                    editor.failed,
+                    "Could not change brightness. Restored the last confirmed level."
+                )
+            ]
+            .spacing(12)
+            .into(),
+        )
+    }
+}
+
+fn brightness_value(value: &Value) -> Option<u16> {
+    value.as_u64().filter(|&n| n <= 100).map(|n| n as u16)
 }
 
 async fn rpc(operation: impl FnOnce(Client) -> Result<Value, Error> + Send + 'static) -> Reply {
@@ -1247,7 +1446,7 @@ fn ambient(seconds: NonZeroU64, error: Option<&'static str>) -> ui::Ui<'static> 
     .spacing(14);
     let mut body = column![
         row![
-            ui::label("Inactivity timeout"),
+            ui::row_label(Icon::Moon, "Inactivity timeout"),
             Space::with_width(Fill),
             ui::muted(current)
         ],
@@ -1265,10 +1464,21 @@ fn ambient(seconds: NonZeroU64, error: Option<&'static str>) -> ui::Ui<'static> 
 
 fn device(host: &SecondaryState, size: Size) -> ui::Ui<'_> {
     column![
-        ui::entry("Device", host.name.as_str(), None),
-        ui::entry("Connector", host.panel.connector.as_str(), None),
-        ui::entry("Touchscreen", host.panel.touchscreen.as_str(), None),
+        ui::entry(Icon::Gamepad, "Device", host.name.as_str(), None),
         ui::entry(
+            Icon::Display,
+            "Connector",
+            host.panel.connector.as_str(),
+            None
+        ),
+        ui::entry(
+            Icon::Touch,
+            "Touchscreen",
+            host.panel.touchscreen.as_str(),
+            None
+        ),
+        ui::entry(
+            Icon::Window,
             "Window size",
             format!("{:.0} × {:.0} px", size.width, size.height),
             None

@@ -15,7 +15,10 @@ enum Contact {
 }
 
 #[derive(Default)]
-struct Gesture(Option<(Contact, usize)>);
+struct Gesture {
+    active: Option<(Contact, usize)>,
+    last_rail_value: Option<u16>,
+}
 
 pub(super) struct Rail {
     pub value: u16,
@@ -126,14 +129,15 @@ impl Drag<'_> {
         }
     }
 
-    fn change(&self, point: Point, bounds: Rectangle, index: usize) -> Action {
+    fn change(&self, point: Point, bounds: Rectangle, gesture: &mut Gesture) -> Option<Action> {
+        let (_, index) = gesture.active?;
         match self {
             Self::Rail(rail) => {
                 let track = rail_area(bounds);
                 let fraction = ((point.x - track.x) / track.width).clamp(0.0, 1.0);
-                (rail.change)(
-                    rail.low + (fraction * f32::from(rail.high - rail.low)).round() as u16,
-                )
+                let value = rail.low + (fraction * f32::from(rail.high - rail.low)).round() as u16;
+                (gesture.last_rail_value.replace(value) != Some(value))
+                    .then(|| (rail.change)(value))
             }
             Self::Graph(_) => {
                 let plot = area(bounds);
@@ -141,7 +145,7 @@ impl Drag<'_> {
                     (((point.x - plot.x) / plot.width).clamp(0.0, 1.0) * 120.0).round() as i16;
                 let pwm = ((1.0 - ((point.y - plot.y) / plot.height).clamp(0.0, 1.0)) * 255.0)
                     .round() as u8;
-                Action::FanMove(index, temp, pwm)
+                Some(Action::FanMove(index, temp, pwm))
             }
         }
     }
@@ -223,7 +227,7 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if tree.state.downcast_ref::<Gesture>().0.is_some() {
+        if tree.state.downcast_ref::<Gesture>().active.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor
             .position()
@@ -247,7 +251,7 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
         shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) -> event::Status {
-        let gesture = &mut tree.state.downcast_mut::<Gesture>().0;
+        let gesture = tree.state.downcast_mut::<Gesture>();
         let bounds = layout.bounds();
         let mut publish = |action| shell.publish(ui::msg(action));
         match event {
@@ -261,7 +265,7 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
                 let Some(&(temp, pwm)) = graph
                     .points
                     .get(graph.selected)
-                    .filter(|_| !graph.locked && gesture.is_none())
+                    .filter(|_| !graph.locked && gesture.active.is_none())
                 else {
                     return event::Status::Ignored;
                 };
@@ -293,71 +297,76 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
                 };
                 publish(action);
             }
-            Event::Touch(touch::Event::FingerPressed { id, position }) if gesture.is_none() => {
-                if !viewport.contains(position) {
-                    return event::Status::Ignored;
+            event => {
+                enum Input {
+                    Press(Point),
+                    Move(Point),
+                    Release(Option<Point>),
                 }
-                let Some(index) = self.begin(position, bounds) else {
-                    return event::Status::Ignored;
+                let (contact, input) = match event {
+                    Event::Touch(touch::Event::FingerPressed { id, position }) => {
+                        (Contact::Touch(id), Input::Press(position))
+                    }
+                    Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                        let Some(position) = cursor.position() else {
+                            return event::Status::Ignored;
+                        };
+                        (Contact::Mouse, Input::Press(position))
+                    }
+                    Event::Touch(touch::Event::FingerMoved { id, position }) => {
+                        (Contact::Touch(id), Input::Move(position))
+                    }
+                    Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                        (Contact::Mouse, Input::Move(position))
+                    }
+                    Event::Touch(touch::Event::FingerLifted { id, position }) => {
+                        (Contact::Touch(id), Input::Release(Some(position)))
+                    }
+                    Event::Touch(touch::Event::FingerLost { id, .. }) => {
+                        (Contact::Touch(id), Input::Release(None))
+                    }
+                    Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                        (Contact::Mouse, Input::Release(cursor.position()))
+                    }
+                    _ => return event::Status::Ignored,
                 };
-                *gesture = Some((Contact::Touch(id), index));
-                publish(match self {
-                    Self::Graph(_) => Action::FanSelectPoint(index),
-                    _ => self.change(position, bounds, index),
-                });
-            }
-            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if gesture.is_none() => {
-                let Some(position) = cursor.position_over(*viewport) else {
-                    return event::Status::Ignored;
-                };
-                let Some(index) = self.begin(position, bounds) else {
-                    return event::Status::Ignored;
-                };
-                *gesture = Some((Contact::Mouse, index));
-                publish(match self {
-                    Self::Graph(_) => Action::FanSelectPoint(index),
-                    _ => self.change(position, bounds, index),
-                });
-            }
-            Event::Touch(touch::Event::FingerMoved { id, position })
-                if gesture.is_some_and(|(contact, _)| contact == Contact::Touch(id)) =>
-            {
-                publish(self.change(position, bounds, gesture.unwrap().1));
-            }
-            Event::Mouse(mouse::Event::CursorMoved { position })
-                if gesture.is_some_and(|(contact, _)| contact == Contact::Mouse) =>
-            {
-                publish(self.change(position, bounds, gesture.unwrap().1));
-            }
-            Event::Touch(touch::Event::FingerLifted { id, position })
-                if gesture.is_some_and(|(contact, _)| contact == Contact::Touch(id)) =>
-            {
-                *gesture = None;
-                if let Some(action) =
-                    self.release(bounds.contains(position) && viewport.contains(position))
-                {
-                    publish(action);
+                let owns = gesture.active.is_some_and(|(active, _)| active == contact);
+                match input {
+                    Input::Press(position)
+                        if gesture.active.is_none() && viewport.contains(position) =>
+                    {
+                        let Some(index) = self.begin(position, bounds) else {
+                            return event::Status::Ignored;
+                        };
+                        gesture.active = Some((contact, index));
+                        gesture.last_rail_value = None;
+                        if let Some(action) = match self {
+                            Self::Graph(_) => Some(Action::FanSelectPoint(index)),
+                            Self::Rail(_) => self.change(position, bounds, gesture),
+                        } {
+                            publish(action);
+                        }
+                    }
+                    Input::Move(position) if owns => self
+                        .change(position, bounds, gesture)
+                        .into_iter()
+                        .for_each(&mut publish),
+                    Input::Release(position) if owns => {
+                        let inside = position
+                            .filter(|point| bounds.contains(*point) && viewport.contains(*point));
+                        if let (Self::Rail(_), Some(point)) = (&*self, inside) {
+                            if let Some(action) = self.change(point, bounds, gesture) {
+                                publish(action);
+                            }
+                        }
+                        gesture.active = None;
+                        if let Some(action) = self.release(inside.is_some()) {
+                            publish(action);
+                        }
+                    }
+                    _ => return event::Status::Ignored,
                 }
             }
-            Event::Touch(touch::Event::FingerLost { id, .. })
-                if gesture.is_some_and(|(contact, _)| contact == Contact::Touch(id)) =>
-            {
-                *gesture = None;
-                if let Some(action) = self.release(false) {
-                    publish(action);
-                }
-            }
-            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-                if gesture.is_some_and(|(contact, _)| contact == Contact::Mouse) =>
-            {
-                *gesture = None;
-                if let Some(action) =
-                    self.release(cursor.is_over(bounds) && cursor.is_over(*viewport))
-                {
-                    publish(action);
-                }
-            }
-            _ => return event::Status::Ignored,
         }
         event::Status::Captured
     }

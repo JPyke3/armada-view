@@ -442,13 +442,14 @@ fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
 
 fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     let cache = stamp.runtime_dir.join("steam/appcache/librarycache/570");
-    write_bytes(&cache.join("library_hero.png"), HERO_PNG)?;
+    let hero = cache.join("0123456789abcdef0123456789abcdef01234567/library_hero.png");
+    write_bytes(&hero, HERO_PNG)?;
     write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
     let title = expect_title(&stamp.display, "Armada View - 570")?;
     wait_for_hero(stamp, evidence, "selected-without-logo", &title, false)?;
     write_bytes(&cache.join("logo.png"), LOGO_PNG)?;
     wait_for_hero(stamp, evidence, "selected", &title, true)?;
-    println!("artwork-selected ok");
+    println!("artwork-selected ok (hashed Steam hero)");
     Ok(())
 }
 

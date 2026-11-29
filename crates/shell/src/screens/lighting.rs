@@ -44,7 +44,7 @@ impl Lighting {
 
     pub(super) fn set(&mut self, channel: Channel, value: u16) {
         match channel {
-            Channel::Hue => {
+            Channel::Hue if value != self.hue() => {
                 let color = hsv(value.min(359), 100, 100);
                 self.color = format!(
                     "{:02x}{:02x}{:02x}",
@@ -54,8 +54,9 @@ impl Lighting {
                 );
             }
             Channel::Saturation => self.saturation = value.min(100),
-            Channel::Brightness => self.brightness = value.min(100),
-            Channel::Maximum => self.max_brightness = value.clamp(1, 100),
+            Channel::Brightness if !self.link_brightness => self.brightness = value.min(100),
+            Channel::Maximum if self.link_brightness => self.max_brightness = value.clamp(1, 100),
+            _ => {}
         }
     }
 
@@ -130,11 +131,7 @@ fn hsv(hue: u16, sat: u16, brightness: u16) -> Color {
 }
 
 pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
-    let Some(state) = settings
-        .lighting_draft
-        .as_ref()
-        .or(settings.lighting.as_ref())
-    else {
+    let Some(editor) = &settings.lighting else {
         return if settings.busy() {
             ui::muted("Reading stick lighting…").into()
         } else {
@@ -149,8 +146,12 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             .into()
         };
     };
+    let state = settings
+        .lighting_draft
+        .as_ref()
+        .map_or_else(|| editor.value(), |(_, draft)| draft);
     let hue = state.hue();
-    let active = state.enabled && !settings.busy();
+    let active = state.enabled;
     let brightness = if state.link_brightness {
         state.max_brightness
     } else {
@@ -165,7 +166,13 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
         container(Space::new(78, 78)).style(move |_| container::Style::default()
             .background(swatch)
             .border(border::rounded(40).width(3).color(OUTLINE))),
-        ui::label("Output preview"),
+        column![
+            ui::label("Output preview"),
+            ui::rail_error(
+                editor.failed,
+                "Could not change lighting. Restored the last confirmed settings."
+            )
+        ],
         Space::with_width(Fill),
         button(
             container(ui::icon_ink(
@@ -177,7 +184,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
         )
         .width(94)
         .height(88)
-        .on_press_maybe((!settings.busy()).then_some(ui::msg(Action::LightingToggle(true))))
+        .on_press(ui::msg(Action::LightingToggle(true)))
         .style(move |_, status| ui::button_style(status, state.enabled, true)),
     ]
     .spacing(24)
@@ -193,7 +200,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             359,
             &hue_track,
             active,
-            |v| Action::LightingEdit(Channel::Hue, v)
+            Channel::Hue
         ),
         field(
             "Saturation",
@@ -203,7 +210,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             100,
             &[INK, hsv(hue, 100, 100)],
             active,
-            |v| Action::LightingEdit(Channel::Saturation, v)
+            Channel::Saturation
         ),
         field(
             if state.link_brightness {
@@ -218,19 +225,20 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             &[Color::BLACK, hsv(hue, state.saturation, 100)],
             active,
             if state.link_brightness {
-                |v| Action::LightingEdit(Channel::Maximum, v)
+                Channel::Maximum
             } else {
-                |v| Action::LightingEdit(Channel::Brightness, v)
+                Channel::Brightness
             }
         ),
         ui::toggle(
+            ui::Icon::Sun,
             "Smart brightness",
             state.link_brightness,
             active.then_some(Action::LightingToggle(false))
         ),
         if state.link_brightness {
             ui::Ui::from(ui::note(
-                "Lighting follows the display, up to the maximum shown above.",
+                "Lighting follows the main display, up to the maximum shown above.",
             ))
         } else {
             ui::Ui::from(Space::with_height(0))
@@ -249,18 +257,32 @@ fn field<'a>(
     high: u16,
     colors: &[Color],
     active: bool,
-    change: fn(u16) -> Action,
+    channel: Channel,
 ) -> ui::Ui<'a> {
+    use ui::Icon;
+    let (symbol, change): (Icon, fn(u16) -> Action) = match channel {
+        Channel::Hue => (Icon::Lighting, |v| Action::LightingEdit(Channel::Hue, v)),
+        Channel::Saturation => (Icon::Sliders, |v| {
+            Action::LightingEdit(Channel::Saturation, v)
+        }),
+        Channel::Brightness => (Icon::Sun, |v| Action::LightingEdit(Channel::Brightness, v)),
+        Channel::Maximum => (Icon::Sun, |v| Action::LightingEdit(Channel::Maximum, v)),
+    };
     column![
-        row![ui::label(name), Space::with_width(Fill), ui::muted(value)].align_y(Vertical::Center),
+        row![
+            ui::row_label(symbol, name),
+            Space::with_width(Fill),
+            ui::muted(value)
+        ]
+        .align_y(Vertical::Center),
         ui::Ui::from(drag::Rail {
             value: position,
             low,
             high,
             track: drag::gradient(colors),
             change,
-            release: Some(Action::LightingCommit),
-            cancel: Some(Action::LightingCancel),
+            release: Some(Action::LightingCommit(channel)),
+            cancel: Some(Action::LightingCancel(channel)),
             enabled: active,
         }),
     ]
