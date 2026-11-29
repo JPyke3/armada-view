@@ -5,25 +5,25 @@ This directory is the maintained source for verifying the user-facing behavior o
 ## Baseline preconditions
 
 - Run from the repository root.
-- Use `cargo xtask launch` so the instance has its own runtime directory and X display.
+- Use the launch command in the recipe. Each helper uses its own runtime directory and X display.
 - Require `bash`, `Xvfb`, `xdotool`, `import`, `convert`, and `libxkbcommon-x11`.
-- Run `cargo xtask doctor` and require a title that starts with `Armada View`.
+- For a stamped xtask instance, run `cargo xtask doctor` and require a title that starts with `Armada View`. `cargo xtask verify --feature` runs doctor for you. The redesign recorder checks its own visible window title before driving.
 - Never drive an instance that was not started by this verification run.
 
 ## Driving conventions
 
 - Start every recipe from the launch fixture named in that recipe.
 - Treat window titles as literal. Keep the phase text unchanged.
-- Drive the window only through `cargo xtask drive <feature>`.
-- Restore nothing by hand. `cargo xtask cleanup` removes the runtime directory.
+- Use the driver named in the recipe. Run the shared redesign walkthrough once for Apps, Performance, and expanded Settings.
+- Restore nothing by hand. For manual xtask drives, `cargo xtask cleanup` removes the runtime directory. The redesign recorder cleans up its own processes and runtime.
 - Do not remove proof artifacts during cleanup.
 
 ## Proof and skip reporting
 
-- Capture the user action and the resulting title, not only the final screenshot.
-- UI proof is the `.title.txt` file plus the `.png` of the same step.
-- The png must show the screen the title file records. A phase screen shows its phase label. Selected artwork shows the hero and the logo, or the game name when the logo is absent. Missing artwork shows the name and `Artwork unavailable`.
-- Record the feature id in the evidence directory name.
+- Keep evidence of the action and the resulting screen, not only the final screenshot.
+- For xtask, pair the `.title.txt` file with the `.png` of the same step. For the redesign recorder, use the named PNG frames, walkthrough video, and control log when applicable.
+- When there is a title file, the PNG must show the same screen. A phase screen shows its phase label. Selected artwork shows the hero and the logo, or the game name when the logo is absent. Missing artwork shows the name and `Artwork unavailable`.
+- Keep xtask evidence under the feature ID. For a shared redesign recording, record the frame names for each feature in the run notes.
 - Report an unreachable path with the attempted command and the unmet precondition.
 - Do not report a skipped entry point as verified through a different path.
 
@@ -33,7 +33,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 1. `Sub-features` lists short IDs with one line for each behavior.
 2. `How to get to it (user POV)` lists every user entry point.
-3. `Driving it with cargo xtask` starts with `Preconditions:` and uses labeled bullets that pair each user action with an exact command and observable result.
+3. `Driving it with cargo xtask` or `Driving it with the redesign recorder` starts with `Preconditions:` and pairs each user action with a command and observable result.
 4. `Gotchas` lists traps that can waste or invalidate a verification run.
 
 Keep implementation details out of the map. Name only user paths, stable handles, required state, commands, and observable proof.
@@ -45,3 +45,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Selected artwork](./artwork-selected.md) covers the hero, logo, and text fallback for the selected game.
 - [Missing artwork](./artwork-missing.md) covers a selected game whose hero file is absent.
 - [Ambient mode](./ambient-mode.md) covers the idle timeout, the dimmed logo, and wake on input.
+- [Apps](./apps.md) covers the app catalog, category filters, and launch feedback.
+- [Performance](./performance.md) covers frame pacing, CPU and GPU, memory, and battery.
+- [Settings](./settings.md) covers settings navigation, Ambient controls, and device controls.

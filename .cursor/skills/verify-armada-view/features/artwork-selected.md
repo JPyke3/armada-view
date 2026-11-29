@@ -1,6 +1,6 @@
 # Selected game artwork
 
-The presenting panel shows the selected game's hero and cached logo. The game name appears when the logo is absent. The window title is the app id.
+The Game screen shows the hero and cached logo for the running game or the Steam library selection. The game name appears when the logo is absent. The window title contains the app ID.
 
 ## Sub-features
 
@@ -10,8 +10,8 @@ The presenting panel shows the selected game's hero and cached logo. The game na
 
 ## How to get to it (user POV)
 
-- Open the second screen while a game is selected in Steam game mode.
-- App 570 is named Dota 2 and its library cache has a hero image.
+- Browse to a game in the Steam library. Its artwork has the `STEAM LIBRARY` caption when no game is running.
+- Start a game. The running game's artwork takes precedence and has the `NOW PLAYING` caption.
 
 ## Driving it with cargo xtask
 
@@ -28,5 +28,5 @@ Preconditions:
 ## Gotchas
 
 - Launch `presenting` and this drive fails. That fixture does not set `ARMADA_VIEW_SELECTION`, so the shell never reads the selection file.
-- The hero file is `steam/appcache/librarycache/570/library_hero.png`. The window loader picks the format from the file extension, so the fixture writes PNG bytes at the `.png` path.
-- The panel polls every 200 ms. The drive writes the selection after launch and waits for the title. `Armada View - 570 no art` is not a pass.
+- The fixture writes `steam/appcache/librarycache/570/0123456789abcdef0123456789abcdef01234567/library_hero.png` and exercises the hashed cache layout.
+- The fixture supplies a running game. It does not exercise live Steam browsing. `Armada View - 570 no art` is not a pass.

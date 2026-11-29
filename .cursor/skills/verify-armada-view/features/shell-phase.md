@@ -21,7 +21,7 @@ Preconditions:
 
 - **Open the waiting panel.** Launch the waiting fixture. Run `cargo xtask launch --fixture waiting` and `cargo xtask doctor`. The title is `Armada View - Waiting for bottom screen`.
 - **Attach the bottom compositor.** Let the drive publish the bottom environment. Run `cargo xtask drive shell-phase`. The title becomes `Armada View - No game`.
-- **Proof.** Read `target/verify-evidence/shell-phase/before.title.txt`, `before.png`, `after.title.txt`, and `after.png`. The before pair shows `Waiting for bottom screen`. The after pair shows `No game selected` and the title `Armada View - No game`.
+- **Proof.** Read `target/verify-evidence/shell-phase/before.title.txt`, `before.png`, `after.title.txt`, and `after.png`. The before pair shows `Waiting for bottom screen`. The after pair shows `No game selected`, `Choose a game on the main screen.`, and the title `Armada View - No game`.
 
 ## Gotchas
 
