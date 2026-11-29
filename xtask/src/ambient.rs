@@ -1,6 +1,6 @@
 use super::{
-    capture, current_title, expect_title, near, png_pixel, thor_bottom_px, window_id, write_bytes,
-    write_selection, xdotool, Instance, HERO_PNG, MOON,
+    artwork_logo, capture, current_title, expect_title, near, png_pixel, thor_bottom_px, window_id,
+    write_bytes, write_selection, xdotool, Instance, HERO_PNG, MOON,
 };
 use std::path::Path;
 use std::process::Command;
@@ -96,12 +96,12 @@ fn capture_when(
 
 fn check_active(png: &Path) -> Result<(), String> {
     let moon = png_pixel(png, 620, 261)?;
-    let logo = png_pixel(png, 93, 977)?;
-    if near(moon, MOON) && near(logo, COLOR_LOGO_PIXEL) {
+    let logo = artwork_logo(png, COLOR_LOGO_PIXEL)?;
+    if near(moon, MOON) && logo {
         Ok(())
     } else {
         Err(format!(
-            "expected hero and color logo, saw moon {moon:?} and logo {logo:?}"
+            "expected hero and color logo, saw moon {moon:?} and logo present={logo}"
         ))
     }
 }

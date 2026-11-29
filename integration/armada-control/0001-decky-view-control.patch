@@ -1,0 +1,696 @@
+diff --git a/decky/armada-control/main.py b/decky/armada-control/main.py
+index 741a70d..d88de22 100644
+--- a/decky/armada-control/main.py
++++ b/decky/armada-control/main.py
+@@ -1,4 +1,5 @@
+ import asyncio
++import logging
+ 
+ from armada_control.calibration import (
+     begin_session,
+@@ -12,7 +13,7 @@ from armada_control.config import build_config
+ from armada_control.controller import set_controller_type
+ from armada_control.power import save_power_config
+ from armada_control.rgb import get_rgb, set_rgb
+-from armada_control.steam import compat_mapped_appids, installed_games
++from armada_control.steam import compat_mapped_appids, installed_games_for_session
+ from armada_control.system import (
+     bottom_screen_active,
+     reapply_perf,
+@@ -39,21 +40,70 @@ from armada_control.system import (
+ from armada_control.tweaks import load_compat_applied, save_compat_applied, save_tweaks
+ from armada_control.fan_curves import get_state as get_fans_state, save_all as save_fan_curves, save_charging_pwm
+ from armada_control.fan_sensors import get_current_temp
++from armada_control.view_control import ViewControl, fan_curves_payload, power_payload
++
++
++_view = ViewControl()
++_power_file = asyncio.Lock()
+ 
+ 
+ class Plugin:
++    async def _main(self):
++        try:
++            await _view.start({
++                "get_config": (self.get_config, ()),
++                "get_installed_games": (self.get_installed_games, ()),
++                "save_power_config": (self.save_power_config, (dict,), (0, power_payload)),
++                "set_swipe_gestures_enabled": (self.set_swipe_gestures_enabled, (bool,)),
++                "set_ssh_enabled": (self.set_ssh_enabled, (bool,)),
++                "set_gyro_enabled": (self.set_gyro_enabled, (bool,)),
++                "set_gyro_orientation": (self.set_gyro_orientation, (str,)),
++                "set_mtp_enabled": (self.set_mtp_enabled, (bool,)),
++                "get_panel_calibration": (self.get_panel_calibration, ()),
++                "get_panel_rate": (self.get_panel_rate, ()),
++                "calibrate_panel": (self.calibrate_panel, ()),
++                "step_panel": (self.step_panel, (str, str)),
++                "set_panel": (self.set_panel, (str, int)),
++                "save_panel": (self.save_panel, (str,)),
++                "get_bottom_screen_active": (self.get_bottom_screen_active, ()),
++                "set_bottom_screen_enabled": (self.set_bottom_screen_enabled, (bool,)),
++                "set_bottom_screen_brightness": (self.set_bottom_screen_brightness, (int,)),
++                "set_desktop_mode": (self.set_desktop_mode, (str,)),
++                "set_sleep_mode": (self.set_sleep_mode, (str,)),
++                "get_sleep_logs_enabled": (self.get_sleep_logs_enabled, ()),
++                "set_sleep_logs_enabled": (self.set_sleep_logs_enabled, (bool,)),
++                "reapply_perf": (self.reapply_perf, ()),
++                "set_controller_type": (self.set_controller_type, (str,)),
++                "get_rgb": (self.get_rgb, ()),
++                "set_rgb": (self.set_rgb, (bool, bool, str, int, int, int)),
++                "set_charging_fan_pwm": (self.set_charging_fan_pwm, (int,)),
++                "get_fans_state": (self.get_fans_state, ()),
++                "save_fan_curves": (self.save_fan_curves, (dict, dict), (0, fan_curves_payload)),
++                "get_current_temp": (self.get_current_temp, ()),
++            })
++        except Exception:
++            logging.getLogger(__name__).exception("Could not start the optional Armada View Control bridge")
++
++    async def _unload(self):
++        await _view.close()
++
++    async def report_view_lock(self, locked, observed_at):
++        await _view.report_lock(locked, observed_at)
++
+     # Offload blocking work to a thread so a slow call can't stall Decky's asyncio loop.
+     async def get_config(self):
+-        return await asyncio.to_thread(build_config, False)
++        async with _power_file:
++            return await asyncio.to_thread(build_config, False)
+ 
+     async def get_installed_games(self):
+-        return await asyncio.to_thread(installed_games)
++        return await asyncio.to_thread(installed_games_for_session)
+ 
+     async def get_compat_mapped_appids(self, tool):
+         return await asyncio.to_thread(compat_mapped_appids, tool)
+ 
+     async def save_power_config(self, data):
+-        await asyncio.to_thread(save_power_config, data)
++        async with _power_file:
++            await asyncio.to_thread(save_power_config, data)
+         return await self.get_config()
+ 
+     async def save_tweaks(self, data):
+@@ -106,7 +156,7 @@ class Plugin:
+         return await asyncio.to_thread(set_bottom_screen_brightness, brightness)
+ 
+     async def set_companion_locked(self, locked):
+-        return await asyncio.to_thread(set_companion_locked, locked)
++        return await _view.mirror_lock(locked, set_companion_locked)
+ 
+     async def get_bottom_screen_active(self):
+         return await asyncio.to_thread(bottom_screen_active)
+@@ -168,10 +218,12 @@ class Plugin:
+         return await asyncio.to_thread(get_fans_state)
+ 
+     async def save_fan_curves(self, fan_curves, fan_settings):
+-        return await asyncio.to_thread(save_fan_curves, fan_curves, fan_settings)
++        async with _power_file:
++            return await asyncio.to_thread(save_fan_curves, fan_curves, fan_settings)
+ 
+     async def set_charging_fan_pwm(self, pwm):
+-        return await asyncio.to_thread(save_charging_pwm, pwm)
++        async with _power_file:
++            return await asyncio.to_thread(save_charging_pwm, pwm)
+ 
+     # Polled separately from get_fans_state -- see hooks/useCurrentTemp.
+     async def get_current_temp(self):
+diff --git a/decky/armada-control/py_modules/armada_control/steam.py b/decky/armada-control/py_modules/armada_control/steam.py
+index b5c7b01..160eba4 100644
+--- a/decky/armada-control/py_modules/armada_control/steam.py
++++ b/decky/armada-control/py_modules/armada_control/steam.py
+@@ -1,8 +1,16 @@
++import json
++import os
++import pwd
++import resource
++import subprocess
++import sys
++import tempfile
+ from pathlib import Path
+ 
+ STEAM_ROOT = Path("/var/home/armada/.local/share/Steam")
+ STEAM_APPS_DIR = STEAM_ROOT / "steamapps"
+ CONFIG_VDF = STEAM_ROOT / "config/config.vdf"
++MAX_LIBRARY_BYTES = 512 * 1024
+ 
+ 
+ def _read_cstring(data, offset):
+@@ -33,9 +41,9 @@ def _read_binary_vdf_object(data, offset=0):
+     return values, offset
+ 
+ 
+-def _shortcut_games():
++def _shortcut_games(steam_root):
+     games = []
+-    for shortcuts_file in sorted((STEAM_ROOT / "userdata").glob("*/config/shortcuts.vdf")):
++    for shortcuts_file in sorted((steam_root / "userdata").glob("*/config/shortcuts.vdf")):
+         try:
+             root, _ = _read_binary_vdf_object(shortcuts_file.read_bytes())
+         except (OSError, ValueError):
+@@ -86,9 +94,11 @@ def compat_mapped_appids(tool_name):
+     return appids
+ 
+ 
+-def installed_games():
+-    steamapps_dirs = {STEAM_APPS_DIR}
+-    for library_file in (STEAM_APPS_DIR / "libraryfolders.vdf", STEAM_ROOT / "config/libraryfolders.vdf"):
++def installed_games(steam_root=None):
++    steamapps = STEAM_APPS_DIR if steam_root is None else steam_root / "steamapps"
++    steam_root = STEAM_ROOT if steam_root is None else steam_root
++    steamapps_dirs = {steamapps}
++    for library_file in (steamapps / "libraryfolders.vdf", steam_root / "config/libraryfolders.vdf"):
+         try:
+             lines = library_file.read_text(encoding="utf-8", errors="replace").splitlines()
+         except OSError:
+@@ -115,8 +125,37 @@ def installed_games():
+             if appid and name and appid not in seen:
+                 games.append({"appid": str(appid), "name": name})
+                 seen.add(appid)
+-    for game in _shortcut_games():
++    for game in _shortcut_games(steam_root):
+         if game["appid"] not in seen:
+             games.append(game)
+             seen.add(game["appid"])
+     return sorted(games, key=lambda game: game["name"].casefold())
++
++
++def installed_games_for_session():
++    account = pwd.getpwnam(os.environ.get("ARMADA_SESSION_USER", "armada"))
++    if account.pw_uid == 0:
++        raise RuntimeError("Steam library discovery requires a non-root session user")
++    steam_root = Path(account.pw_dir) / ".local/share/Steam"
++    command = ["/usr/bin/python3", "-I", "-B", str(Path(__file__).resolve()), str(steam_root)]
++    with tempfile.TemporaryFile() as output:
++        try:
++            subprocess.run(
++                command, user=account.pw_uid, group=account.pw_gid,
++                extra_groups=os.getgrouplist(account.pw_name, account.pw_gid),
++                env={"HOME": account.pw_dir}, cwd="/", check=True, timeout=5,
++                stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL,
++            )
++        except (OSError, subprocess.SubprocessError) as exc:
++            raise RuntimeError("Could not read the Steam library as the session user") from exc
++        output.seek(0)
++        data = output.read(MAX_LIBRARY_BYTES + 1)
++    if len(data) > MAX_LIBRARY_BYTES:
++        raise RuntimeError("Steam library response is too large")
++    return json.loads(data)
++
++
++if __name__ == "__main__":
++    resource.setrlimit(resource.RLIMIT_AS, (128 * 1024 * 1024,) * 2)
++    resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_LIBRARY_BYTES,) * 2)
++    json.dump(installed_games(Path(sys.argv[1])), sys.stdout, separators=(",", ":"))
+diff --git a/decky/armada-control/py_modules/armada_control/view_control.py b/decky/armada-control/py_modules/armada_control/view_control.py
+new file mode 100644
+index 0000000..abfb2d8
+--- /dev/null
++++ b/decky/armada-control/py_modules/armada_control/view_control.py
+@@ -0,0 +1,290 @@
++import asyncio
++import fcntl
++import json
++import logging
++import math
++import os
++import pwd
++import re
++import socket
++import stat
++import struct
++import subprocess
++import time
++from pathlib import Path
++
++
++SOCKET = Path("/run/armada/view-control.sock")
++MAX_FRAME = 1024 * 1024
++MAX_CLIENTS = 8
++LOCK_LEASE_SECONDS = 2
++PEERCRED = struct.Struct("iII")
++LOG = logging.getLogger(__name__)
++
++
++class Rejected(Exception):
++    def __init__(self, code, message):
++        super().__init__(message)
++        self.code = code
++
++
++def boot_time():
++    return time.clock_gettime(time.CLOCK_BOOTTIME)
++
++
++def wall_millis():
++    return time.time_ns() // 1_000_000
++
++
++def active_game_session(uid):
++    def loginctl(*args):
++        return subprocess.check_output(
++            ["/usr/bin/loginctl", "--no-pager", *args],
++            text=True, stderr=subprocess.DEVNULL, timeout=1,
++        ).strip()
++
++    try:
++        session = loginctl("show-seat", "seat0", "--property=ActiveSession", "--value")
++        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", session):
++            return None
++        properties = dict(
++            line.split("=", 1)
++            for line in loginctl(
++                "show-session", "-p", "User", "-p", "Active", "-p", "Remote", "-p", "Type",
++                "-p", "Desktop", "-p", "LockedHint", "-p", "Seat", "--", session,
++            ).splitlines()
++        )
++    except (OSError, subprocess.SubprocessError, ValueError):
++        return None
++    if (properties.get("User") == str(uid) and properties.get("Active") == "yes"
++            and properties.get("Remote") == "no" and properties.get("Type") == "wayland"
++            and properties.get("Seat") == "seat0" and properties.get("LockedHint") == "no"
++            and properties.get("Desktop") in {"gamescope", "gamescope-wayland", "gamescope-session-steam"}):
++        return session
++    return None
++
++
++def reject_nonfinite(_):
++    raise ValueError("non-finite number")
++
++
++def finite_float(value):
++    result = float(value)
++    if not math.isfinite(result):
++        reject_nonfinite(value)
++    return result
++
++
++def plain_ini_text(value):
++    return isinstance(value, str) and all(char.isprintable() for char in value)
++
++
++def power_payload(data):
++    # Do not let companion inputs turn ConfigParser values into additional lines.
++    profiles = data.get("profiles")
++    return isinstance(profiles, dict) and all(
++        isinstance(profile, dict) and all(
++            plain_ini_text(profile.get(key)) for key in ("cpu_governor", "cpu_underclock", "fan_curve")
++        ) for profile in profiles.values()
++    )
++
++
++def fan_curves_payload(curves):
++    return all(plain_ini_text(name) and isinstance(curve, dict)
++               and plain_ini_text(curve.get("label", "")) for name, curve in curves.items())
++
++
++class ViewControl:
++    def __init__(self):
++        self.server = None
++        self._binding_lock = None
++        self._routes = {}
++        self._client_count = 0
++        self._operation = asyncio.Lock()
++        self._mirror = asyncio.Lock()
++        self._display_unlocked = False
++        self._permit = None
++        self._last_report = 0
++        self._revocations = 0
++        self._uid = None
++
++    async def start(self, routes):
++        if os.environ.get("ARMADA_VIEW_CONTROL") != "1" or self.server is not None:
++            return
++        if os.geteuid() != 0:
++            raise PermissionError("Armada View Control requires the root Decky backend")
++        session_user = os.environ.get("ARMADA_SESSION_USER", "armada")
++        if os.environ.get("DECKY_USER", session_user) != session_user:
++            raise PermissionError("Decky user does not match the Armada session user")
++        account = pwd.getpwnam(session_user)
++        if account.pw_uid == 0:
++            raise PermissionError("Armada session user must not be root")
++
++        SOCKET.parent.mkdir(mode=0o755, exist_ok=True)
++        parent = SOCKET.parent.lstat()
++        if not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0 or parent.st_mode & 0o022:
++            raise PermissionError("Armada runtime directory is not root controlled")
++        fd = os.open(SOCKET.with_suffix(".lock"), os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
++        bound = False
++        try:
++            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            try:
++                existing = SOCKET.lstat()
++            except FileNotFoundError:
++                pass
++            else:
++                if not stat.S_ISSOCK(existing.st_mode) or existing.st_uid != 0:
++                    raise PermissionError("unexpected file at Armada View Control socket")
++                SOCKET.unlink()
++            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
++            try:
++                listener.bind(str(SOCKET))
++                bound = True
++                os.chown(SOCKET, 0, account.pw_gid)
++                os.chmod(SOCKET, 0o660)
++                self._uid = account.pw_uid
++                self._routes = routes
++                self._last_report = wall_millis()
++                self.server = await asyncio.start_unix_server(
++                    self._serve, sock=listener, limit=MAX_FRAME, backlog=MAX_CLIENTS,
++                )
++            except BaseException:
++                listener.close()
++                raise
++        except BaseException:
++            try:
++                if bound:
++                    SOCKET.unlink(missing_ok=True)
++            finally:
++                os.close(fd)
++            raise
++        self._binding_lock = fd
++
++    async def close(self):
++        self._revoke()
++        if self.server is not None:
++            self.server.close()
++            self.server = None
++            try:
++                SOCKET.unlink(missing_ok=True)
++            finally:
++                os.close(self._binding_lock)
++                self._binding_lock = None
++
++    def _revoke(self):
++        self._permit = None
++        self._revocations += 1
++
++    async def mirror_lock(self, locked, apply):
++        if locked is not False:
++            self._display_unlocked = False
++            self._revoke()
++        async with self._mirror:
++            self._display_unlocked = False
++            self._revoke()
++            result = await asyncio.to_thread(apply, locked)
++            self._display_unlocked = locked is False and result is False
++            return result
++
++    async def report_lock(self, locked, observed_at):
++        if self.server is None:
++            return
++        boot_now = boot_time()
++        age = math.inf
++        if type(observed_at) is int and 0 <= observed_at < 2**53:
++            age = (wall_millis() - observed_at) / 1000
++        valid_time = 0 <= age < LOCK_LEASE_SECONDS
++        if locked is not False or not valid_time or not self._display_unlocked:
++            self._revoke()
++            if valid_time:
++                self._last_report = max(self._last_report, observed_at)
++            return
++        if observed_at <= self._last_report:
++            return
++        self._last_report = observed_at
++        generation = self._revocations
++        session = await asyncio.to_thread(active_game_session, self._uid)
++        if generation != self._revocations or observed_at != self._last_report:
++            return
++        expires = boot_now + LOCK_LEASE_SECONDS - age
++        self._permit = (session, expires) if session and boot_time() < expires else None
++
++    def _unlocked(self, session=None):
++        return (self._permit is not None and boot_time() < self._permit[1]
++                and (session is None or session == self._permit[0]))
++
++    async def _dispatch(self, request):
++        if not isinstance(request, dict) or set(request) != {"method", "args"}:
++            raise Rejected("invalid_request", "Expected a method and an argument list")
++        method, args = request["method"], request["args"]
++        if not isinstance(method, str) or not isinstance(args, list):
++            raise Rejected("invalid_request", "Expected a method and an argument list")
++        route = self._routes.get(method)
++        if route is None:
++            raise Rejected("unavailable", "Method is not available on Armada View")
++        handler, types, *validators = route
++        if (len(args) != len(types) or any(type(arg) is not expected for arg, expected in zip(args, types))
++                or any(not validate(args[index]) for index, validate in validators)):
++            raise Rejected("invalid_request", "Invalid arguments for Armada Control method")
++        if not self._unlocked():
++            raise Rejected("locked", "Armada Control needs an unlocked game session")
++        try:
++            await asyncio.wait_for(self._operation.acquire(), timeout=2)
++        except TimeoutError:
++            raise Rejected("busy", "Armada Control is handling another request") from None
++        try:
++            if not self._unlocked():
++                raise Rejected("locked", "Armada Control needs an unlocked game session")
++            session = await asyncio.to_thread(active_game_session, self._uid)
++            if session is None or not self._unlocked(session):
++                raise Rejected("locked", "Armada Control needs an unlocked game session")
++            generation = self._revocations
++            result = await handler(*args)
++            if generation != self._revocations or not self._unlocked(session):
++                raise Rejected("locked", "Game session locked while Armada Control was running")
++            return result
++        finally:
++            self._operation.release()
++
++    async def _serve(self, reader, writer):
++        if self._client_count >= MAX_CLIENTS:
++            writer.close()
++            return
++        self._client_count += 1
++        try:
++            try:
++                peer = writer.get_extra_info("socket")
++                _, uid, _ = PEERCRED.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, PEERCRED.size))
++                if uid != self._uid:
++                    raise Rejected("forbidden", "Armada Control is for the session user")
++                try:
++                    frame = await asyncio.wait_for(reader.readuntil(b"\n"), timeout=2)
++                    if len(frame) > MAX_FRAME:
++                        raise ValueError("too large")
++                    request = json.loads(frame.decode("utf-8"), parse_constant=reject_nonfinite, parse_float=finite_float)
++                except (ValueError, RecursionError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
++                    raise Rejected("invalid_request", "Invalid Armada Control request frame") from None
++                result = await self._dispatch(request)
++                response = json.dumps({"ok": True, "result": result}, allow_nan=False).encode("utf-8") + b"\n"
++                if len(response) > MAX_FRAME:
++                    raise Rejected("failed", "Armada Control response is too large")
++            except Rejected as exc:
++                response = error_frame(exc.code, str(exc))
++            except (TypeError, ValueError, KeyError, OverflowError) as exc:
++                response = error_frame("invalid_request", str(exc) or "Invalid Armada Control arguments")
++            except RuntimeError as exc:
++                response = error_frame("failed", str(exc) or "Armada Control operation failed")
++            except Exception:
++                LOG.exception("Armada View Control request failed")
++                response = error_frame("failed", "Armada Control operation failed")
++            writer.write(response)
++            await asyncio.wait_for(writer.drain(), timeout=2)
++        except (OSError, TimeoutError):
++            pass
++        finally:
++            writer.close()
++            self._client_count -= 1
++
++
++def error_frame(code, message):
++    return json.dumps({"ok": False, "code": code, "error": message[:512]}).encode("utf-8") + b"\n"
+diff --git a/decky/armada-control/src/backend.ts b/decky/armada-control/src/backend.ts
+index b9d978e..b5ae4bb 100644
+--- a/decky/armada-control/src/backend.ts
++++ b/decky/armada-control/src/backend.ts
+@@ -33,6 +33,8 @@ export const setBottomScreenEnabled = (enabled: boolean) => call<[boolean], bool
+ export const setBottomScreenBrightness = (brightness: number) => call<[number], number>("set_bottom_screen_brightness", brightness);
+ export const getBottomScreenActive = () => call<[], boolean>("get_bottom_screen_active");
+ export const setCompanionLocked = (locked: boolean) => call<[boolean], boolean>("set_companion_locked", locked);
++export const reportViewLock = (locked: boolean, observedAt: number) =>
++  call<[boolean, number], void>("report_view_lock", locked, observedAt);
+ export const setDesktopMode = (value: string) => call<[string], string>("set_desktop_mode", value);
+ export const setSleepMode = (value: string) => call<[string], string>("set_sleep_mode", value);
+ export const getSleepLogsEnabled = () => call<[], boolean>("get_sleep_logs_enabled");
+diff --git a/decky/armada-control/src/lib/lockWatcher.ts b/decky/armada-control/src/lib/lockWatcher.ts
+index aeceae4..00a55a4 100644
+--- a/decky/armada-control/src/lib/lockWatcher.ts
++++ b/decky/armada-control/src/lib/lockWatcher.ts
+@@ -1,6 +1,7 @@
+-import { setCompanionLocked } from "../backend";
++import { reportViewLock, setCompanionLocked } from "../backend";
+ 
+ const RESUME_LOCK_GRACE_MS = 5000;
++const VIEW_HEARTBEAT_MS = 750;
+ 
+ // Steam's lock screen never reaches gamescope; mirror it so the bottom screen locks too.
+ export function registerLockWatcher(): () => void {
+@@ -10,11 +11,20 @@ export function registerLockWatcher(): () => void {
+   let resumedAt: number | undefined;
+   let timer: number | undefined;
+   let stopped = false;
+-  const tick = () => {
+-    const store = window.securitystore;
+-    if (busy || !store?.IsLockScreenActive) return;
+-    const active = !!store.IsLockScreenActive();
+-    const suspending = !!window.SuspendResumeStore?.suspending;
++  let ready = false;
++  let viewSent: boolean | undefined;
++  let lastReport = 0;
++  const tick = async () => {
++    const store = window.securitystore as {
++      IsLockScreenActive?: () => unknown;
++      m_Settings?: { bLockOnWake?: boolean; strPIN?: string };
++    } | undefined;
++    if (stopped || busy || !store?.IsLockScreenActive) return;
++    const observedAt = Date.now();
++    const lockScreenActive = store.IsLockScreenActive();
++    const suspendState = window.SuspendResumeStore?.suspending;
++    const active = !!lockScreenActive;
++    const suspending = !!suspendState;
+     // Lock before sleeping: on wake the bottom screen lights before Steam shows its lock screen.
+     if (suspending && store.m_Settings?.bLockOnWake && store.m_Settings?.strPIN) {
+       lockPending = true;
+@@ -26,16 +36,31 @@ export function registerLockWatcher(): () => void {
+       if (Date.now() - resumedAt > RESUME_LOCK_GRACE_MS) lockPending = false;
+     }
+     const locked = active || lockPending;
+-    if (locked === sent) return;
++    const viewLocked = locked || suspending || !ready || typeof suspendState !== "boolean"
++      || typeof lockScreenActive !== "boolean";
++    if (locked === sent && viewLocked === viewSent && observedAt - lastReport < VIEW_HEARTBEAT_MS) return;
+     busy = true;
+-    setCompanionLocked(locked)
+-      .then(() => { sent = locked; })
+-      .catch(() => {})
+-      .finally(() => { busy = false; });
++    try {
++      if (locked !== sent) {
++        if (await setCompanionLocked(locked) !== locked) return;
++        sent = locked;
++      }
++      if (!stopped) {
++        await reportViewLock(viewLocked, observedAt);
++        viewSent = viewLocked;
++        lastReport = observedAt;
++      }
++    } catch {
++      // No heartbeat means the bridge stays locked.
++    } finally {
++      busy = false;
++    }
+   };
+   // gamescope keeps the bottom screen locked until the first report; an early
+   // "unlocked" would beat the lock screen Steam shows on start.
+-  Promise.resolve((window as any).App?.WaitForServicesInitialized?.())
++  const initialized = (window as any).App?.WaitForServicesInitialized?.();
++  Promise.resolve(initialized)
++    .then(() => { ready = initialized != null; })
+     .catch(() => {})
+     .then(() => {
+       if (!stopped) timer = window.setInterval(tick, 250);
+@@ -43,5 +68,6 @@ export function registerLockWatcher(): () => void {
+   return () => {
+     stopped = true;
+     window.clearInterval(timer);
++    void reportViewLock(true, Date.now()).catch(() => {});
+   };
+ }
+diff --git a/decky/armada-control/tests/test_view_control.py b/decky/armada-control/tests/test_view_control.py
+new file mode 100644
+index 0000000..77490d4
+--- /dev/null
++++ b/decky/armada-control/tests/test_view_control.py
+@@ -0,0 +1,93 @@
++import asyncio
++import json
++import os
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++
++from armada_control import view_control
++
++
++class CompanionTests(unittest.IsolatedAsyncioTestCase):
++    async def asyncSetUp(self):
++        self.directory = tempfile.TemporaryDirectory()
++        self.addCleanup(self.directory.cleanup)
++        self.path = Path(self.directory.name) / "test.sock"
++        self.bridge = view_control.ViewControl()
++        self.bridge._uid = os.getuid()
++        self.writes = []
++
++        async def get_rgb():
++            return None
++
++        async def set_brightness(value):
++            self.writes.append(value)
++            return value
++
++        self.bridge._routes = {
++            "get_rgb": (get_rgb, ()),
++            "set_bottom_screen_brightness": (set_brightness, (int,)),
++        }
++        self.session = "gaming1"
++        self.clock = 100_000
++        self.boot = 100
++        for name, replace in (
++            ("active_game_session", lambda _: self.session),
++            ("wall_millis", lambda: self.clock),
++            ("boot_time", lambda: self.boot),
++        ):
++            patcher = patch.object(view_control, name, replace)
++            patcher.start()
++            self.addCleanup(patcher.stop)
++        self.bridge.server = await asyncio.start_unix_server(self.bridge._serve, self.path)
++        self.addAsyncCleanup(self.bridge.server.wait_closed)
++        self.addCleanup(self.bridge.server.close)
++
++    async def call(self, method, *args):
++        reader, writer = await asyncio.open_unix_connection(self.path)
++        try:
++            writer.write(json.dumps({"method": method, "args": args}).encode() + b"\n")
++            await writer.drain()
++            return json.loads(await asyncio.wait_for(reader.readline(), timeout=2))
++        finally:
++            writer.close()
++            await writer.wait_closed()
++
++    async def unlock(self):
++        await self.bridge.mirror_lock(False, lambda locked: locked)
++        await self.bridge.report_lock(False, self.clock)
++
++    async def test_requires_a_confirmed_and_fresh_unlock(self):
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++        await self.bridge.report_lock(False, self.clock - 1)
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++        await self.unlock()
++        self.assertEqual(await self.call("get_rgb"), {"ok": True, "result": None})
++        self.boot += 3
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++        await self.bridge.report_lock(False, self.clock - 3000)
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++
++    async def test_denies_lock_and_session_changes(self):
++        await self.unlock()
++        self.session = "gaming2"
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++        self.session = "gaming1"
++        self.assertEqual(await self.call("get_rgb"), {"ok": True, "result": None})
++        self.clock += 100
++        await self.bridge.report_lock(True, self.clock)
++        await self.bridge.report_lock(False, self.clock - 1)
++        self.assertEqual((await self.call("get_rgb"))["code"], "locked")
++
++    async def test_only_the_session_user_and_allowlisted_arguments_can_write(self):
++        self.bridge._uid = os.getuid() + 1
++        self.assertEqual((await self.call("get_rgb"))["code"], "forbidden")
++        self.bridge._uid = os.getuid()
++        await self.unlock()
++        self.assertEqual((await self.call("set_companion_locked", False))["code"], "unavailable")
++        self.assertEqual((await self.call("write_config", {}))["code"], "unavailable")
++        self.assertEqual((await self.call("set_bottom_screen_brightness", True))["code"], "invalid_request")
++        self.assertEqual(self.writes, [])
++        self.assertEqual(await self.call("set_bottom_screen_brightness", 37), {"ok": True, "result": 37})
++        self.assertEqual(self.writes, [37])

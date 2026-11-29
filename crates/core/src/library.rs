@@ -20,6 +20,10 @@ impl AppId {
             Ok(Self(raw))
         }
     }
+
+    pub fn get(self) -> u32 {
+        self.0
+    }
 }
 
 impl fmt::Display for AppId {

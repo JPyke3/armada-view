@@ -1,79 +1,91 @@
+mod battery;
 mod telemetry;
 mod view;
 
-use std::collections::VecDeque;
+use battery::Battery;
 use std::time::{Duration, Instant};
-use telemetry::Telemetry;
+use telemetry::{Device, Pacing, Telemetry};
 
+pub use battery::read_battery_percent;
 pub use view::performance;
 
 const WINDOW: Duration = Duration::from_secs(12);
-const MAX_SAMPLES: usize = 61;
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Metrics {
-    fps: Option<f32>,
-    frame_ms: Option<f32>,
-    gpu: Option<f32>,
-    cpu: Option<f32>,
-    ram_gib: Option<f32>,
-}
-
-struct Sample {
-    at: Instant,
-    metrics: Metrics,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Frame,
+    Compute,
+    Memory,
+    Battery,
 }
 
 #[derive(Default)]
 pub struct Performance {
+    section: Section,
+    game: Option<Game>,
     telemetry: Telemetry,
-    history: VecDeque<Sample>,
-    source: Source,
+    pacing: Option<Pacing>,
+    device: Device,
+    battery: Battery,
     last_poll: Option<Instant>,
+    last_battery_poll: Option<Instant>,
 }
 
-#[derive(Default, PartialEq, Eq)]
-enum Source {
-    #[default]
-    System,
-    MangoHud,
+#[derive(Clone, Copy)]
+struct Game {
+    id: u32,
+    since: Instant,
 }
 
 impl Performance {
+    pub fn select(&mut self, section: Section) {
+        self.section = section;
+    }
+
+    /// Binds CSV telemetry to `<log_dir>/<appid>/` for the active game.
+    pub fn set_game(&mut self, game: Option<u32>) {
+        let game = game.filter(|&id| id != 0);
+        if self.game.map(|game| game.id) != game {
+            self.game = game.map(|id| Game {
+                id,
+                since: Instant::now(),
+            });
+            self.pacing = None;
+            self.device = Device::default();
+            self.last_poll = None;
+        }
+    }
+
+    pub fn battery_percent(&self) -> Option<u8> {
+        self.battery.percent
+    }
+
     pub fn poll(&mut self, now: Instant, active: bool) {
         if !active {
-            self.history.clear();
-            self.source = Source::System;
+            self.section = Section::Frame;
+            self.pacing = None;
+            self.device = Device::default();
+            self.battery = Battery::default();
             self.last_poll = None;
+            self.last_battery_poll = None;
             self.telemetry.reset();
             return;
         }
-
+        if self
+            .last_battery_poll
+            .is_none_or(|last| now.saturating_duration_since(last) >= Duration::from_secs(2))
+        {
+            self.battery = battery::read();
+            self.last_battery_poll = Some(now);
+        }
         if self
             .last_poll
-            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(100))
+            .is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(100))
         {
             return;
         }
         self.last_poll = Some(now);
-        let (sample, log) = self.telemetry.read(now);
-        if let Some(mut log) = log {
-            if let Some(latest) = log.back_mut() {
-                latest.metrics = sample.metrics;
-            }
-            self.history = log;
-            self.source = Source::MangoHud;
-        } else {
-            if self.source != Source::System {
-                self.history.clear();
-                self.source = Source::System;
-            }
-            while self.history.front().is_some_and(|entry| {
-                self.history.len() >= MAX_SAMPLES || now.duration_since(entry.at) > WINDOW
-            }) {
-                self.history.pop_front();
-            }
-            self.history.push_back(sample);
-        }
+        (self.device, self.pacing) = self.telemetry.read(now, self.game);
     }
 }

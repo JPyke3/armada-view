@@ -1,23 +1,15 @@
 mod touch;
 
-use crate::style::{ACCENT, INK, OUTLINE, PANEL, SEMIBOLD};
+use crate::style::{INK, MUTED, OUTLINE, PANEL, SHEET};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, row, stack, text, Button, Space};
-use iced::{border, color, Border, Color, Element, Fill};
+use iced::widget::{
+    button, column, container, horizontal_rule, row, rule, stack, svg, tooltip, Space,
+};
+use iced::{border, color, Color, Element, Fill, Padding, Size};
 
-const DRAWER_INSET: u16 = 36;
-const DRAWER_WIDTH: u16 = 536;
-const DRAWER_PADDING: u16 = 24;
-const CONTROL_INSET: u16 = DRAWER_INSET + DRAWER_PADDING;
-const CONTROL_WIDTH: u16 = 204;
-const CONTROL_HEIGHT: u16 = 136;
-const ITEM_SPACING: u16 = 16;
-const DESTINATION_HEIGHT: u16 = 112;
-pub const CAPTION_RIGHT_INSET: f32 = (CONTROL_INSET + CONTROL_WIDTH + 24) as f32;
-pub const MENU_HEIGHT_INSET: f32 = (CONTROL_INSET + CONTROL_HEIGHT + 16) as f32;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
+    #[default]
     Game,
     Apps,
     Performance,
@@ -35,224 +27,249 @@ impl Screen {
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Navigation {
-    Viewing(Screen),
-    Choosing(Screen),
-}
+#[derive(Default)]
+pub struct Navigation(Screen);
 
 #[derive(Clone, Copy, Debug)]
 pub enum Action {
     Open,
     Close,
     Select(Screen),
-}
-
-impl Default for Navigation {
-    fn default() -> Self {
-        Self::Viewing(Screen::Game)
-    }
+    Back,
 }
 
 impl Navigation {
-    pub fn screen(self) -> Screen {
-        match self {
-            Self::Viewing(screen) | Self::Choosing(screen) => screen,
-        }
-    }
-
-    pub fn is_viewing(self, screen: Screen) -> bool {
-        matches!(self, Self::Viewing(current) if current == screen)
+    pub fn screen(&self) -> Screen {
+        self.0
     }
 
     pub fn update(&mut self, action: Action) {
-        *self = match (*self, action) {
-            (Self::Viewing(screen), Action::Open) => Self::Choosing(screen),
-            (Self::Choosing(screen), Action::Close) => Self::Viewing(screen),
-            (Self::Choosing(_), Action::Select(screen)) => Self::Viewing(screen),
-            _ => *self,
+        self.0 = match action {
+            Action::Open if self.0 == Screen::Game => Screen::Apps,
+            Action::Close => Screen::Game,
+            Action::Select(screen) if self.0 != Screen::Game => screen,
+            _ => self.0,
         };
     }
+}
 
-    pub fn view<'a, Message: 'a>(
-        self,
-        content: Element<'a, Message>,
-        on_action: impl Fn(Action) -> Message + 'a,
+#[derive(Clone, Copy, Default)]
+pub enum Footer {
+    #[default]
+    Tabs,
+    Back,
+}
+
+pub struct Frame<'a, Message> {
+    pub artwork: Element<'a, Message>,
+    pub status: Element<'a, Message>,
+    pub sheet: Option<Element<'a, Message>>,
+    pub footer: Footer,
+    pub footer_content: Option<Element<'a, Message>>,
+    pub fullscreen: bool,
+    pub size: Size,
+}
+
+impl Navigation {
+    pub fn view<'a, Message: Clone + 'a>(
+        &self,
+        frame: Frame<'a, Message>,
+        on_action: impl Fn(Action) -> Message,
     ) -> Element<'a, Message> {
-        let overlay = match self {
-            Self::Viewing(_) => affordance(),
-            Self::Choosing(screen) => drawer(screen),
-        };
-        stack![content, touch::single_contact(overlay).map(on_action)]
+        let Frame {
+            artwork,
+            status,
+            sheet,
+            footer,
+            footer_content,
+            fullscreen,
+            size,
+        } = frame;
+        let scale = scale(size);
+        let corner = button(
+            container(icon(
+                if sheet.is_some() { CLOSE } else { SETTINGS },
+                INK,
+                54.0 * scale,
+            ))
+            .center(Fill),
+        )
+        .on_press(on_action(if sheet.is_some() {
+            Action::Close
+        } else {
+            Action::Open
+        }))
+        .width(128.0 * scale)
+        .height(128.0 * scale)
+        .padding(0)
+        .style(move |_, status| button::Style {
+            border: border::rounded(border::top_left(48.0 * scale))
+                .width(1)
+                .color(OUTLINE),
+            ..button_style(status, false)
+        });
+        let corner = tooltip(
+            corner,
+            if sheet.is_some() {
+                "Close controls"
+            } else {
+                "Open controls"
+            },
+            tooltip::Position::Top,
+        );
+        let corner = container(corner)
             .width(Fill)
             .height(Fill)
-            .into()
-    }
-}
+            .align_x(Horizontal::Right)
+            .align_y(Vertical::Bottom);
 
-fn affordance<'a>() -> Element<'a, Action> {
-    let stroke = || icon_part(28, 3, ACCENT);
-    let menu_icon = column![stroke(), stroke(), stroke()].spacing(5);
-    let label = row![menu_icon, text("Menu").size(34).font(SEMIBOLD)]
-        .align_y(Vertical::Center)
-        .spacing(14);
-    let menu = button(container(label).center(Fill))
-        .on_press(Action::Open)
-        .width(CONTROL_WIDTH)
-        .height(CONTROL_HEIGHT)
-        .padding(0)
-        .style(|_, status| control_style(status, false));
-
-    container(menu)
-        .width(Fill)
-        .height(Fill)
-        .padding(CONTROL_INSET)
-        .align_x(Horizontal::Right)
-        .align_y(Vertical::Bottom)
-        .into()
-}
-
-fn drawer<'a>(screen: Screen) -> Element<'a, Action> {
-    let dim =
-        container(Space::new(Fill, Fill)).style(|_| container::Style::from(color!(0x070b12, 0.52)));
-    let close = button(container(text("Close").size(34).font(SEMIBOLD)).center(Fill))
-        .on_press(Action::Close)
-        .width(CONTROL_WIDTH)
-        .height(CONTROL_HEIGHT)
-        .padding(0)
-        .style(|_, status| control_style(status, false));
-    let destinations = column![
-        destination(Screen::Game, screen),
-        destination(Screen::Apps, screen),
-        destination(Screen::Performance, screen),
-        destination(Screen::Settings, screen),
-    ]
-    .spacing(ITEM_SPACING);
-    let panel = container(
-        column![
-            text("Switch screen").size(40).font(SEMIBOLD).color(INK),
-            destinations,
-            container(close)
-                .width(Fill)
-                .align_x(Horizontal::Right)
-                .padding(iced::Padding::ZERO.top(8)),
-        ]
-        .spacing(ITEM_SPACING),
-    )
-    .padding(DRAWER_PADDING)
-    .width(Fill)
-    .style(|_| {
-        container::Style::from(PANEL).border(Border {
-            color: OUTLINE,
-            width: 1.0,
-            radius: 14.0.into(),
-        })
-    });
-    let outside = row![
-        dismiss(),
-        column![dismiss(), panel, dismiss().height(DRAWER_INSET)]
-            .width(DRAWER_WIDTH)
-            .height(Fill),
-        dismiss().width(DRAWER_INSET),
-    ]
-    .width(Fill)
-    .height(Fill);
-    stack![dim, outside].width(Fill).height(Fill).into()
-}
-
-fn dismiss<'a>() -> Button<'a, Action> {
-    button(Space::new(Fill, Fill))
-        .on_press(Action::Close)
-        .padding(0)
-        .style(|_, _| button::Style::default())
-}
-
-fn destination<'a>(screen: Screen, current: Screen) -> Element<'a, Action> {
-    let selected = screen == current;
-    let (rail, marker): (Element<'_, _>, Element<'_, _>) = if selected {
-        (
-            icon_part(6, 68, ACCENT),
-            text("Current").size(25).font(SEMIBOLD).color(ACCENT).into(),
-        )
-    } else {
-        (Space::with_width(6).into(), Space::with_width(0).into())
-    };
-    let icon_color = if selected { ACCENT } else { INK };
-    let contents = row![
-        rail,
-        container(screen_icon(screen, icon_color)).center(36),
-        text(screen.label()).size(38).font(SEMIBOLD),
-        Space::with_width(Fill),
-        marker,
-    ]
-    .spacing(18)
-    .align_y(Vertical::Center)
-    .padding(iced::Padding::ZERO.right(22));
-    button(container(contents).center_y(Fill))
-        .on_press(Action::Select(screen))
-        .width(Fill)
-        .height(DESTINATION_HEIGHT)
-        .padding(0)
-        .style(move |_, status| control_style(status, selected))
-        .into()
-}
-
-fn screen_icon<'a>(screen: Screen, color: Color) -> Element<'a, Action> {
-    match screen {
-        Screen::Game => column![
-            container(Space::new(30, 21)).style(move |_| container::Style::default()
-                .border(border::rounded(3).width(3).color(color))),
-            icon_part(14, 3, color),
-        ]
-        .spacing(4)
-        .align_x(Horizontal::Center)
-        .into(),
-        Screen::Apps => {
-            let pair = || row![icon_part(13, 13, color), icon_part(13, 13, color)].spacing(5);
-            column![pair(), pair()].spacing(5).into()
+        let mut layers = stack![artwork];
+        if !fullscreen {
+            layers = layers.push(status);
         }
-        Screen::Performance => row![
-            icon_part(7, 12, color),
-            icon_part(7, 22, color),
-            icon_part(7, 32, color),
-        ]
-        .spacing(5)
-        .align_y(Vertical::Bottom)
-        .into(),
-        Screen::Settings => {
-            let slider = |inset| {
-                stack![
-                    container(icon_part(32, 3, color)).center_y(Fill),
-                    row![Space::with_width(inset), icon_part(6, 9, color)],
-                ]
-                .height(9)
+        if let Some(sheet) = sheet {
+            let inset = 56.0 * scale;
+            let switches: Element<'_, Message> = match footer {
+                Footer::Back => icon_button(BACK, "Back", false, scale, on_action(Action::Back)),
+                Footer::Tabs => container(
+                    row![
+                        icon_button(
+                            APPS,
+                            "Apps",
+                            self.0 == Screen::Apps,
+                            scale,
+                            on_action(Action::Select(Screen::Apps))
+                        ),
+                        icon_button(
+                            PULSE,
+                            "Performance",
+                            self.0 == Screen::Performance,
+                            scale,
+                            on_action(Action::Select(Screen::Performance))
+                        ),
+                        icon_button(
+                            SETTINGS,
+                            "Settings",
+                            self.0 == Screen::Settings,
+                            scale,
+                            on_action(Action::Select(Screen::Settings))
+                        ),
+                    ]
+                    .spacing(6.0 * scale),
+                )
+                .padding(6.0 * scale)
+                .style(move |_| container::Style::from(PANEL).border(border::rounded(32.0 * scale)))
+                .into(),
             };
-            column![slider(7), slider(20), slider(13)].spacing(2).into()
+            let buttons = match footer_content {
+                Some(content) => row![switches, content]
+                    .spacing(32.0 * scale)
+                    .padding(Padding::ZERO.right(90.0 * scale)),
+                None => row![switches],
+            }
+            .align_y(Vertical::Center);
+            let footer = column![
+                horizontal_rule(1).style(|_| rule::Style {
+                    color: OUTLINE,
+                    width: 1,
+                    radius: 0.0.into(),
+                    fill_mode: rule::FillMode::Full
+                }),
+                container(buttons).center_y(Fill),
+            ]
+            .height(166.0 * scale)
+            .padding(Padding::ZERO.left(inset).right(inset));
+            let sheet = container(column![
+                container(sheet)
+                    .width(Fill)
+                    .height(Fill)
+                    .padding(Padding::ZERO.top(22.0 * scale).left(inset).right(inset))
+                    .clip(true),
+                footer,
+            ])
+            .width(Fill)
+            .height(Fill)
+            .style(move |_| {
+                let radius = if fullscreen { 0.0 } else { 40.0 * scale };
+                container::Style::from(SHEET).border(
+                    border::rounded(border::Radius::new(0).top(radius))
+                        .width(2.0 * scale)
+                        .color(OUTLINE),
+                )
+            });
+            layers = layers.push(
+                column![
+                    Space::with_height(if fullscreen { 0.0 } else { status_height(size) }),
+                    sheet
+                ]
+                .height(Fill),
+            );
         }
+        touch::single_contact(layers.push(corner).width(Fill).height(Fill).into())
     }
 }
 
-fn icon_part<'a>(width: u16, height: u16, color: Color) -> Element<'a, Action> {
-    container(Space::new(width, height))
-        .style(move |_| container::Style::from(color).border(border::rounded(2)))
-        .into()
+pub fn scale(size: Size) -> f32 {
+    (size.width / 1240.0)
+        .min(size.height / 1080.0)
+        .clamp(0.4, 1.6)
 }
 
-fn control_style(status: button::Status, selected: bool) -> button::Style {
-    let background = match (selected, status) {
-        (true, button::Status::Pressed) => color!(0x38658d),
-        (true, _) => color!(0x254868),
-        (false, button::Status::Pressed) => color!(0x3c5875),
-        (false, _) => color!(0x25364a),
+pub fn status_height(size: Size) -> f32 {
+    112.0 * scale(size)
+}
+
+fn icon_button<'a, Message: Clone + 'a>(
+    path: &str,
+    label: &'static str,
+    selected: bool,
+    scale: f32,
+    action: Message,
+) -> Element<'a, Message> {
+    let ink = if selected { SHEET } else { MUTED };
+    tooltip(
+        button(container(icon(path, ink, 54.0 * scale)).center(Fill))
+            .on_press(action)
+            .width(104.0 * scale)
+            .height(98.0 * scale)
+            .padding(0)
+            .style(move |_, status| button::Style {
+                border: border::rounded(28.0 * scale),
+                ..button_style(status, selected)
+            }),
+        label,
+        tooltip::Position::Top,
+    )
+    .into()
+}
+
+fn button_style(status: button::Status, selected: bool) -> button::Style {
+    let fill = match (selected, status) {
+        (true, button::Status::Pressed) => color!(0xd2d2d4),
+        (true, _) => INK,
+        (false, button::Status::Pressed | button::Status::Hovered) => OUTLINE,
+        (false, _) => PANEL,
     };
     button::Style {
-        background: Some(background.into()),
-        text_color: INK,
-        border: Border {
-            color: if selected { color!(0x4c7ca3) } else { OUTLINE },
-            width: 1.0,
-            radius: 10.0.into(),
-        },
+        background: Some(fill.into()),
+        text_color: if selected { SHEET } else { INK },
         ..button::Style::default()
     }
 }
+
+pub fn icon<'a, Message: 'a>(shape: &str, ink: Color, size: f32) -> Element<'a, Message> {
+    let [r, g, b, _] = ink.into_rgba8();
+    let data = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>"##
+    );
+    svg(svg::Handle::from_memory(data.into_bytes()))
+        .width(size)
+        .height(size)
+        .into()
+}
+
+const APPS: &str = r#"<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h6v6h-6z"/>"#;
+const PULSE: &str = r#"<path d="M2 13h5l3-8 4 14 3-6h5"/>"#;
+const SETTINGS: &str = r#"<path d="M3 7h5m5 0h8M3 17h9m5 0h4M8 4.5h5v5H8zm4 10h5v5h-5z"/>"#;
+const CLOSE: &str = r#"<path d="m6 6 12 12M18 6 6 18"/>"#;
+const BACK: &str = r#"<path d="m12 4-8 8 8 8M4 12h16"/>"#;

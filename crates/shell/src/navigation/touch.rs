@@ -1,15 +1,16 @@
-use super::Action;
 use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Shell, Widget};
-use iced::{event, touch, Element, Event, Length, Rectangle, Renderer, Size, Theme};
+use iced::{event, touch, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
-pub(super) fn single_contact(controls: Element<'_, Action>) -> Element<'_, Action> {
+pub(super) fn single_contact<'a, Message: 'a>(
+    controls: Element<'a, Message>,
+) -> Element<'a, Message> {
     Element::new(SingleContact(controls))
 }
 
-struct SingleContact<'a>(Element<'a, Action>);
+struct SingleContact<'a, Message>(Element<'a, Message>);
 
-impl Widget<Action, Theme, Renderer> for SingleContact<'_> {
+impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
     fn size(&self) -> Size<Length> {
         self.0.as_widget().size()
     }
@@ -87,6 +88,18 @@ impl Widget<Action, Theme, Renderer> for SingleContact<'_> {
             .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
     }
 
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        translation: Vector,
+    ) -> Option<iced::advanced::overlay::Element<'a, Message, Theme, Renderer>> {
+        self.0
+            .as_widget_mut()
+            .overlay(&mut tree.children[0], layout, renderer, translation)
+    }
+
     fn on_event(
         &mut self,
         tree: &mut Tree,
@@ -95,7 +108,7 @@ impl Widget<Action, Theme, Renderer> for SingleContact<'_> {
         cursor: mouse::Cursor,
         renderer: &Renderer,
         clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, Action>,
+        shell: &mut Shell<'_, Message>,
         viewport: &Rectangle,
     ) -> event::Status {
         let contact = tree.state.downcast_mut::<Option<touch::Finger>>();

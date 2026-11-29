@@ -46,6 +46,10 @@ impl Idle {
         }
     }
 
+    pub fn preview(&mut self) {
+        self.activity = Activity::Ambient;
+    }
+
     pub fn is_ambient(&self) -> bool {
         matches!(self.activity, Activity::Ambient)
     }
