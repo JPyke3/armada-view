@@ -1,13 +1,20 @@
 use crate::style::OUTLINE;
 use iced::advanced::widget::{operation, tree, Id, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
+use iced::time::{Duration, Instant};
 use iced::widget::scrollable::{self, AbsoluteOffset, RelativeOffset};
 use iced::{
-    border, event, touch, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
+    border, event, touch, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme,
+    Vector,
 };
 
 const TOUCH_SLOP: f32 = 8.0;
 const THUMB_WIDTH: f32 = 8.0;
+const RELEASE_TIMEOUT: Duration = Duration::from_millis(80);
+const VELOCITY_SMOOTHING_SECS: f32 = 0.035;
+const MIN_GLIDE_SPEED: f32 = 20.0;
+const MAX_GLIDE_SPEED: f32 = 3600.0;
+const GLIDE_DECAY_PER_SEC: f32 = 5.0;
 
 pub(super) fn vertical<Message, R>(
     content: Element<'_, Message, Theme, R>,
@@ -44,8 +51,12 @@ impl<Message, R> Scroll<'_, Message, R> {
 
 #[derive(Clone, Copy)]
 enum Gesture {
-    Pending(Point),
-    Scrolling(Point),
+    Pending {
+        start: Point,
+        pressed_at: Instant,
+        sent_press: bool,
+    },
+    Scrolling(Drag),
     Control,
 }
 
@@ -58,7 +69,88 @@ struct Contact {
 #[derive(Default)]
 struct State {
     offset: Offset,
-    contact: Option<Contact>,
+    interaction: Interaction,
+}
+
+#[derive(Default)]
+enum Interaction {
+    #[default]
+    Idle,
+    Touch(Contact),
+    Glide(Glide),
+}
+
+impl Interaction {
+    fn stop_glide(&mut self) -> bool {
+        if matches!(self, Self::Glide(_)) {
+            *self = Self::Idle;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Drag {
+    y: f32,
+    moved_at: Instant,
+    speed: f32,
+}
+
+impl Drag {
+    fn move_to(&mut self, y: f32, now: Instant) -> f32 {
+        let delta = self.y - y;
+        if delta != 0.0 {
+            let elapsed = now.saturating_duration_since(self.moved_at);
+            let seconds = elapsed.as_secs_f32().max(1.0 / 120.0);
+            let sample = (delta / seconds).clamp(-MAX_GLIDE_SPEED, MAX_GLIDE_SPEED);
+            let weight = 1.0 - (-seconds / VELOCITY_SMOOTHING_SECS).exp();
+            if self.speed.signum() != sample.signum() {
+                self.speed = 0.0;
+            }
+            self.speed += (sample - self.speed) * weight;
+            self.y = y;
+            self.moved_at = now;
+        }
+        delta
+    }
+
+    fn release(self, now: Instant) -> Glide {
+        let held = now.saturating_duration_since(self.moved_at);
+        let speed = if held >= RELEASE_TIMEOUT {
+            0.0
+        } else {
+            self.speed * (1.0 - held.as_secs_f32() / RELEASE_TIMEOUT.as_secs_f32())
+        };
+        Glide { speed, at: now }
+    }
+}
+
+struct Glide {
+    speed: f32,
+    at: Instant,
+}
+
+impl Glide {
+    fn can_continue(&self, offset: Offset, extent: f32) -> bool {
+        let y = offset.pixels(extent);
+        self.speed.abs() >= MIN_GLIDE_SPEED
+            && if self.speed > 0.0 {
+                y < extent
+            } else {
+                y > 0.0
+            }
+    }
+
+    fn advance(&mut self, now: Instant, offset: &mut Offset, extent: f32) -> bool {
+        let seconds = now.saturating_duration_since(self.at).as_secs_f32();
+        let decay = (-GLIDE_DECAY_PER_SEC * seconds).exp();
+        offset.shift(self.speed * (1.0 - decay) / GLIDE_DECAY_PER_SEC, extent);
+        self.speed *= decay;
+        self.at = now;
+        self.can_continue(*offset, extent)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -92,17 +184,21 @@ impl Offset {
     }
 }
 
-impl operation::Scrollable for Offset {
+impl operation::Scrollable for State {
     fn snap_to(&mut self, offset: RelativeOffset) {
-        *self = Self::Relative(offset.y.clamp(0.0, 1.0));
+        self.interaction.stop_glide();
+        self.offset = Offset::Relative(offset.y.clamp(0.0, 1.0));
     }
 
     fn scroll_to(&mut self, offset: AbsoluteOffset) {
-        *self = Self::Absolute(offset.y.max(0.0));
+        self.interaction.stop_glide();
+        self.offset = Offset::Absolute(offset.y.max(0.0));
     }
 
     fn scroll_by(&mut self, offset: AbsoluteOffset, bounds: Rectangle, content: Rectangle) {
-        self.shift(offset.y, (content.height - bounds.height).max(0.0));
+        self.interaction.stop_glide();
+        self.offset
+            .shift(offset.y, (content.height - bounds.height).max(0.0));
     }
 }
 
@@ -193,7 +289,7 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
         let state = tree.state.downcast_mut::<State>();
         let frame = Frame::new(layout, layout.bounds(), state.offset);
         op.scrollable(
-            &mut state.offset,
+            state,
             self.id.as_ref(),
             frame.bounds,
             frame.content.bounds(),
@@ -220,8 +316,27 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
         use event::Status::{Captured, Ignored};
         use touch::Event::{FingerLifted, FingerLost, FingerMoved, FingerPressed};
 
-        let State { offset, contact } = tree.state.downcast_mut::<State>();
-        let frame = Frame::new(layout, *viewport, *offset);
+        let State {
+            offset,
+            interaction,
+        } = tree.state.downcast_mut::<State>();
+        let mut frame = Frame::new(layout, *viewport, *offset);
+        match event {
+            Event::Window(window::Event::RedrawRequested(now)) => {
+                if let Interaction::Glide(glide) = interaction {
+                    if glide.advance(now, offset, frame.extent) {
+                        shell.request_redraw(window::RedrawRequest::NextFrame);
+                    } else {
+                        *interaction = Interaction::Idle;
+                    }
+                    frame.translation.y = offset.pixels(frame.extent);
+                }
+            }
+            Event::Window(window::Event::Unfocused) => {
+                interaction.stop_glide();
+            }
+            _ => {}
+        }
         let child = &mut tree.children[0];
         let child_viewport = frame.child_viewport();
         let mut dispatch = |event, cursor| {
@@ -251,11 +366,18 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
             let cursor = mouse::Cursor::Available(local);
             let event = Event::Touch(touch);
 
+            let now = Instant::now();
             if matches!(touch, FingerPressed { .. }) {
-                if contact.is_some() || !frame.visible.contains(position) {
+                if matches!(interaction, Interaction::Touch(_)) || !frame.visible.contains(position)
+                {
                     return Ignored;
                 }
-                let status = dispatch(event, cursor);
+                let sent_press = !interaction.stop_glide();
+                let status = if sent_press {
+                    dispatch(event, cursor)
+                } else {
+                    Ignored
+                };
                 // Buttons also capture the press. Only an active grab owns movement.
                 let grabbed = status == Captured
                     && self.content.as_widget().mouse_interaction(
@@ -268,18 +390,32 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                 let gesture = if grabbed {
                     Gesture::Control
                 } else {
-                    Gesture::Pending(position)
+                    Gesture::Pending {
+                        start: position,
+                        pressed_at: now,
+                        sent_press,
+                    }
                 };
-                *contact = Some(Contact { id, gesture });
+                *interaction = Interaction::Touch(Contact { id, gesture });
                 return Captured;
             }
 
-            let Some(active) = contact.filter(|active| active.id == id) else {
+            let Interaction::Touch(active) = *interaction else {
                 return Ignored;
             };
+            if active.id != id {
+                return Ignored;
+            }
             if matches!(touch, FingerLost { .. }) {
-                *contact = None;
-                if !matches!(active.gesture, Gesture::Scrolling(_)) {
+                *interaction = Interaction::Idle;
+                if matches!(
+                    active.gesture,
+                    Gesture::Control
+                        | Gesture::Pending {
+                            sent_press: true,
+                            ..
+                        }
+                ) {
                     dispatch(event, cursor);
                 }
                 return Captured;
@@ -292,29 +428,61 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                     dispatch(event, cursor);
                     Gesture::Control
                 }
-                Gesture::Pending(start) if start.distance(position) < TOUCH_SLOP => {
-                    if lifted {
+                Gesture::Pending {
+                    start, sent_press, ..
+                } if start.distance(position) < TOUCH_SLOP => {
+                    if lifted && sent_press {
                         dispatch(event, clipped_cursor);
                     }
-                    Gesture::Pending(start)
+                    active.gesture
                 }
-                Gesture::Pending(start) => {
-                    dispatch(
-                        Event::Touch(FingerLost {
-                            id,
-                            position: local,
-                        }),
-                        clipped_cursor,
-                    );
-                    offset.shift(start.y - position.y, frame.extent);
-                    Gesture::Scrolling(position)
+                Gesture::Pending {
+                    start,
+                    pressed_at,
+                    sent_press,
+                } => {
+                    if sent_press {
+                        dispatch(
+                            Event::Touch(FingerLost {
+                                id,
+                                position: local,
+                            }),
+                            clipped_cursor,
+                        );
+                    }
+                    let mut drag = Drag {
+                        y: start.y,
+                        moved_at: pressed_at,
+                        speed: 0.0,
+                    };
+                    offset.shift(drag.move_to(position.y, now), frame.extent);
+                    if lifted {
+                        active.gesture
+                    } else {
+                        Gesture::Scrolling(drag)
+                    }
                 }
-                Gesture::Scrolling(last) => {
-                    offset.shift(last.y - position.y, frame.extent);
-                    Gesture::Scrolling(position)
+                Gesture::Scrolling(mut drag) => {
+                    offset.shift(drag.move_to(position.y, now), frame.extent);
+                    Gesture::Scrolling(drag)
                 }
             };
-            *contact = (!lifted).then_some(Contact { id, gesture });
+            *interaction = if lifted {
+                match gesture {
+                    Gesture::Scrolling(drag) => {
+                        let glide = drag.release(now);
+                        if glide.can_continue(*offset, frame.extent) {
+                            shell.request_redraw(window::RedrawRequest::NextFrame);
+                            Interaction::Glide(glide)
+                        } else {
+                            Interaction::Idle
+                        }
+                    }
+                    _ => Interaction::Idle,
+                }
+            } else {
+                Interaction::Touch(Contact { id, gesture })
+            };
             return Captured;
         }
 
@@ -334,14 +502,13 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
             event => event,
         };
         let status = dispatch(event, frame.child_cursor(cursor));
-        if status == Ignored
-            && cursor.is_over(frame.visible)
-            && wheel.is_some_and(|delta| offset.shift(delta, frame.extent))
-        {
-            Captured
-        } else {
-            status
+        if let Some(delta) = wheel.filter(|_| cursor.is_over(frame.visible)) {
+            interaction.stop_glide();
+            if status == Ignored && offset.shift(delta, frame.extent) {
+                return Captured;
+            }
         }
+        status
     }
 
     fn draw(
@@ -360,11 +527,11 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
             return;
         }
         let cursor = if matches!(
-            state.contact,
-            Some(Contact {
+            state.interaction,
+            Interaction::Touch(Contact {
                 gesture: Gesture::Scrolling(_),
                 ..
-            })
+            }) | Interaction::Glide(_)
         ) {
             mouse::Cursor::Unavailable
         } else {
@@ -452,7 +619,7 @@ mod tests {
     use iced::advanced::clipboard;
     use iced::widget::{button, column, slider, Space};
     use iced::{Background, Fill, Transformation};
-    use touch::Event::{FingerLifted, FingerMoved, FingerPressed};
+    use touch::Event::{FingerLifted, FingerLost, FingerMoved, FingerPressed};
 
     const VIEWPORT: Rectangle = Rectangle::new(Point::ORIGIN, Size::new(100.0, 100.0));
     const ID: touch::Finger = touch::Finger(1);
@@ -544,6 +711,13 @@ mod tests {
             self.touch(FingerLifted { id: ID, position });
         }
 
+        fn redraw(&mut self, now: Instant) {
+            self.dispatch(
+                Event::Window(window::Event::RedrawRequested(now)),
+                mouse::Cursor::Unavailable,
+            );
+        }
+
         fn thumb(&self) -> Rectangle {
             let mut renderer = DrawProbe::default();
             self.widget.as_widget().draw(
@@ -597,7 +771,52 @@ mod tests {
         });
         assert!(f.messages.is_empty());
         f.tap(up);
+        assert!(f.messages.is_empty(), "a tap on moving content stops it");
+        f.tap(up);
         assert_eq!(f.messages, [Action::Tap(1)]);
+    }
+
+    #[test]
+    fn flick_keeps_scrolling_after_lift_and_slows_each_frame() {
+        let mut f = Fixture::new();
+        let position = Point::new(30.0, 64.0);
+        f.touch(FingerPressed {
+            id: ID,
+            position: Point::new(30.0, 84.0),
+        });
+        f.touch(FingerMoved { id: ID, position });
+        f.touch(FingerLifted { id: ID, position });
+        let released = f.thumb().y;
+        let now = Instant::now();
+        f.redraw(now + Duration::from_millis(32));
+        let first = f.thumb().y;
+        f.redraw(now + Duration::from_millis(64));
+        let second = f.thumb().y;
+        assert!(first > released && second > first);
+        assert!(second - first < first - released);
+
+        f.redraw(now + Duration::from_secs(2));
+        let stopped = f.thumb();
+        f.redraw(now + Duration::from_secs(3));
+        assert_eq!(f.thumb(), stopped);
+        assert!(stopped.y + stopped.height <= VIEWPORT.height);
+        assert!(f.messages.is_empty());
+    }
+
+    #[test]
+    fn pausing_before_release_discards_the_swipe_speed() {
+        let now = Instant::now();
+        let mut drag = Drag {
+            y: 80.0,
+            moved_at: now,
+            speed: 0.0,
+        };
+        let moved = now + Duration::from_millis(20);
+        let offset = Offset::Absolute(drag.move_to(40.0, moved));
+        assert!(drag.release(moved).can_continue(offset, 100.0));
+        assert!(!drag
+            .release(moved + Duration::from_millis(100))
+            .can_continue(offset, 100.0));
     }
 
     #[test]
@@ -612,7 +831,7 @@ mod tests {
             id: ID,
             position: up,
         });
-        f.touch(FingerLifted {
+        f.touch(FingerLost {
             id: ID,
             position: up,
         });
