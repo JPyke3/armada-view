@@ -71,7 +71,7 @@ Open **Controls**, then **Apps**, to browse the Plasma app catalog. App sessions
 
 Armada View verifies the bottom Gamescope connection before starting a private Sway compositor. It requests the bottom output's current pixel dimensions at scale 1 and checks the nested mode before enabling app launches. It does not change the panel mode. App windows use the full nested output, while floating dialogs keep their own size. Armada View does not launch apps on the main display or fall back to an unmanaged window. Only direct Wayland launches are supported.
 
-Use Armada View instead of a separate Plasma Mobile session on the bottom display. Armada View does not stop that session for you.
+Use Armada View instead of a separate Plasma Mobile session on the bottom display. Armada View does not stop that session for you. Returning Home keeps apps running, but quitting Armada View ends its private compositor and disconnects its apps.
 
 Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
 
