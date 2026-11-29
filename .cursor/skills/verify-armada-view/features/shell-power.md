@@ -21,7 +21,7 @@ Preconditions:
 
 - **Show the presenting panel.** Launch the presenting fixture. Run `cargo xtask launch --fixture presenting` and `cargo xtask doctor`. The title is `Armada View - No game`.
 - **Suspend.** Let the drive write the feed. Run `cargo xtask drive shell-power`. The title becomes `Armada View - Suspended`, then returns to `Armada View - No game`.
-- **Proof.** Read `target/verify-evidence/shell-power/awake.title.txt`, `suspended.title.txt`, `resumed.title.txt`, and the three png files with the same stems. Awake and resumed show `No game selected`. Suspended shows `Suspended`.
+- **Proof.** Read `target/verify-evidence/shell-power/awake.title.txt`, `suspended.title.txt`, `resumed.title.txt`, and the three png files with the same stems. Awake and resumed title files read `Armada View - No game`, and their pngs show `No game selected`. Suspended shows `Suspended` in the title and on the panel.
 
 ## Gotchas
 

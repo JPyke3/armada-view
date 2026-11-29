@@ -1,0 +1,36 @@
+# App sessions
+
+A launched app fills the bottom panel above a Home and Overview strip. The game screen keeps a right-edge dock of apps that are still running. Overview browses those apps and asks them to close.
+
+## Sub-features
+
+- `session-launch` opens the app on the bottom screen and closes the controls sheet.
+- `session-home` returns to the game artwork and leaves the app running.
+- `session-dock` resumes a running app from its dock icon.
+- `session-overview` browses running apps, resumes a preview, and closes one app or all of them.
+
+## How to get to it (user POV)
+
+- From Apps, tap an app. On success the controls sheet closes and the app sits above the strip.
+- Tap the circle in the strip to return to the game artwork.
+- On the game artwork, tap a dock icon to resume that app.
+- Tap the square to open Overview. The window title is `Armada View - Overview`. The arrows move between apps, a tap on a preview resumes it, and **Close all** or the card's × asks that app to close. The dock icon stays until the window closes.
+
+## Driving it with the app-session check
+
+Preconditions:
+
+- `cargo xtask ci` runs the in-process session tests. It does not open this screen.
+- The protocol smoke needs a Gamescope binary built with the app-session patches, plus Xwayland, Vulkan, and FFmpeg. It does not use the host display.
+- The iced dock, Overview, and strip need that Gamescope or a device. `cargo xtask drive` has no fixture for them.
+
+- **Ordering and touch targets.** Run `cargo xtask ci`. Its tests check browse order, which app stays selected as others close, the Home and Overview corner targets, and the protocol client against a stand-in socket.
+- **Compositor protocol.** Run `python3 scripts/verify-app-sessions.py smoke --gamescope <path>`. It prints `Private Gamescope app-session smoke passed.` and writes captures under `target/verify-evidence/`.
+- **On a device.** Follow [the device steps](../../../../integration/gamescope/README.md). `cargo xtask ci` does not run them.
+
+## Gotchas
+
+- Xvfb has no `armada_session_manager_v1`. The Apps recorder stops at `COULD NOT OPEN ON BOTTOM SCREEN` and never shows the dock.
+- The patch check needs Armada's Gamescope tree. A missing tree is not a failure of this shell.
+- The strip's Home and Overview buttons take touch. Mouse input is not routed to the strip.
+- Close sends a normal window close. Answer a save dialog in the app. The dock entry remains until the window unmaps.

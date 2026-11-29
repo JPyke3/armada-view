@@ -54,6 +54,6 @@ Checked: `reduce`, `observe`'s fold order, `visible` precedence (suspended, then
 
 Not checked: the iced window, Xvfb, gamescope, the DRM lease, touch passthrough, and suspend on hardware. The feed file's effect on `visible` is checked through `observe` in this test. Delivery of that file by Armada is not.
 
-Sync commit: `1dae39c46d4a048cc1e9c36f2a93b10fe6d872df`
+Sync commit: `693edd449f9d4a66512f169c88229b7ffbda3fe2`
 
-That SHA is the commit whose `crates/core/src/host.rs` this check was last confirmed against. `cargo xtask ci` passed on this branch with that file. A scratch `BottomLost` that returned the host unchanged failed `bottom_lost_clears_presentation` on that same `reduce` before the cherry-pick onto main. Replace the SHA only after a passing `cargo xtask host-check` on a newer commit that still describes `reduce`.
+That SHA is the commit whose `crates/core/src/host.rs` this check was last confirmed against. The file is unchanged since `1dae39c`, and no newer code writes `Host` except `observe`. `cargo xtask ci` on `693edd4` passed, including `host-check`. A scratch `BottomLost` that returned the host unchanged failed `bottom_lost_clears_presentation` on that same `reduce` before the cherry-pick onto main. Replace the SHA only after a passing `cargo xtask host-check` on a newer commit that still describes `reduce`.

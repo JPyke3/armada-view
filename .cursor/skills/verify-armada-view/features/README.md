@@ -33,7 +33,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 1. `Sub-features` lists short IDs with one line for each behavior.
 2. `How to get to it (user POV)` lists every user entry point.
-3. `Driving it with cargo xtask` or `Driving it with the redesign recorder` starts with `Preconditions:` and pairs each user action with a command and observable result.
+3. `Driving it with cargo xtask`, `Driving it with the redesign recorder`, or `Driving it with the app-session check` starts with `Preconditions:` and pairs each user action with a command and observable result.
 4. `Gotchas` lists traps that can waste or invalidate a verification run.
 
 Keep implementation details out of the map. Name only user paths, stable handles, required state, commands, and observable proof.
@@ -46,5 +46,6 @@ Keep implementation details out of the map. Name only user paths, stable handles
 - [Missing artwork](./artwork-missing.md) covers a selected game whose hero file is absent.
 - [Ambient mode](./ambient-mode.md) covers the idle timeout, the dimmed logo, and wake on input.
 - [Apps](./apps.md) covers the app catalog, category filters, and launch feedback.
+- [App sessions](./app-sessions.md) covers a bottom-screen app, the running-app dock, and Overview.
 - [Performance](./performance.md) covers frame pacing, CPU and GPU, memory, and battery.
 - [Settings](./settings.md) covers settings navigation, Ambient controls, and device controls.

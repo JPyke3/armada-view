@@ -1,11 +1,11 @@
 ---
 name: verify-armada-view
-description: "Verify Armada View with Xvfb fixtures or live Steam on an ARM64 Wayland desktop. Use when changing host phases, Steam artwork, Ambient mode, Apps, Performance, Settings, or verification commands."
+description: "Verify Armada View with Xvfb fixtures or live Steam on an ARM64 Wayland desktop. Use when changing host phases, Steam artwork, Ambient mode, Apps, app sessions, Performance, Settings, or verification commands."
 ---
 
 # Verify armada-view
 
-Armada View uses one iced window. The title and panel show the host phase when the bottom screen is not presenting. When it is presenting, the title identifies the artwork state on the Game screen, names the open controls screen, or ends in `(ambient)`. Open the [feature map](features/README.md) to choose a recipe.
+Armada View uses one iced window. The title and panel show the host phase when the bottom screen is not presenting. When it is presenting, the title identifies the artwork state on the Game screen, names the open controls screen, ends in `(ambient)`, or is `Armada View - Overview`. Open the [feature map](features/README.md) to choose a recipe.
 
 Run every command from the repository root.
 
@@ -73,7 +73,7 @@ cargo xtask drive settings
 
 `drive` selects the compiled recipe by feature ID and writes evidence under `target/verify-evidence/<feature>/`. A drive without a launch fails.
 
-`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. Start with no stamped instance. `cargo xtask verify --all` runs the six listed drives. `cargo xtask ci` runs formatting, Clippy with `-D warnings`, tests, `host-check`, and those same drives. Apps and the full Performance and Settings walkthrough are not separate `verify --all` entries.
+`cargo xtask verify --feature <id>` runs launch, doctor, drive, and cleanup for one feature. Start with no stamped instance. `cargo xtask verify --all` runs the six listed drives. `cargo xtask ci` runs formatting, Clippy with `-D warnings`, tests, `host-check`, and those same drives. Those tests cover app-session ordering, the session-bar touch targets, and the session protocol client. Apps, the full Performance and Settings walkthrough, and the Gamescope app-session smoke are not separate `verify --all` entries.
 
 ## Evidence
 
