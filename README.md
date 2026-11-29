@@ -67,7 +67,15 @@ Run `cargo xtask performance-preview` with Xvfb, xdotool, ImageMagick, and a Vul
 
 ## Apps and device controls
 
-Open **Controls** to browse the Plasma app catalog. To launch an app, Armada View must verify that its own Wayland connection belongs to the bottom Gamescope session. It does not fall back to the main display. The Flatpak does not launch host applications.
+Open **Controls**, then **Apps**, to browse the Plasma app catalog. App sessions require native Armada View, such as the AppImage, and `sway` installed on the host. Install `grim` to see app previews in Overview. The Armada View Flatpak cannot launch host applications.
+
+Armada View verifies the bottom Gamescope connection before starting a private Sway compositor. It requests the bottom output's current pixel dimensions at scale 1 and checks the nested mode before enabling app launches. It does not change the panel mode. App windows use the full nested output, while floating dialogs keep their own size. Armada View does not launch apps on the main display or fall back to an unmanaged window. Only direct Wayland launches are supported.
+
+Use Armada View instead of a separate Plasma Mobile session on the bottom display. Armada View does not stop that session for you.
+
+Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
+
+On a development host with Sway, Grim, Konsole, Dolphin, and a systemd user manager, run `cargo build -p armada-view` and `python3 scripts/verify-app-sessions.py` to drive this flow on a private Wayland display. Find the screenshots under `target/verify-evidence/app-sessions-*`. The verifier refuses to run on a host with an Armada bottom Gamescope service.
 
 **Settings** has six groups. With the [optional Armada Control companion bridge](integration/armada-control/README.md), you can edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Local ambient settings and bottom display information do not need the bridge.
 
