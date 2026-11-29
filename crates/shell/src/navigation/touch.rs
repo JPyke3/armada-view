@@ -4,7 +4,7 @@ use iced::{
     event, touch, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
 
-pub(super) fn single_contact<'a, Message: 'a>(
+pub(crate) fn single_contact<'a, Message: 'a>(
     controls: Element<'a, Message>,
 ) -> Element<'a, Message> {
     Element::new(SingleContact(controls))
