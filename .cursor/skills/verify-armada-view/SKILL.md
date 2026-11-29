@@ -1,6 +1,6 @@
 ---
 name: verify-armada-view
-description: "Verify the Armada View second-screen UI on Xvfb. Use when changing host phases, game artwork, Ambient mode, Apps, Performance, Settings, or the verification commands."
+description: "Verify Armada View with Xvfb fixtures or live Steam on an ARM64 Wayland desktop. Use when changing host phases, Steam artwork, Ambient mode, Apps, Performance, Settings, or verification commands."
 ---
 
 # Verify armada-view
@@ -8,6 +8,19 @@ description: "Verify the Armada View second-screen UI on Xvfb. Use when changing
 Armada View uses one iced window. The title and panel show the host phase when the bottom screen is not presenting. When it is presenting, the title identifies the artwork state on the Game screen, names the open controls screen, or ends in `(ambient)`. Open the [feature map](features/README.md) to choose a recipe.
 
 Run every command from the repository root.
+
+## Verify a PR without a handheld
+
+Run `cargo xtask ci` for repeatable UI and state checks. It needs Xvfb, xdotool, ImageMagick, and a WGPU adapter. Save `target/verify-evidence/` with the PR results. Do not use the live Steam session for checks the fixtures already cover.
+
+For Steam integration, use a dedicated ARM64 Wayland test machine with rootless Podman and GPU access. Follow the [local Steam setup](../../../README.md#test-locally-with-steam) in the PR checkout. Use a test Steam account, never a personal account on a machine that runs PR code. Review the code before running it on any machine with credentials. Do not report live Steam checks as automated CI results.
+
+1. Record the PR commit and the running image digest with `git rev-parse HEAD` and `podman inspect --format '{{.ImageDigest}}' armada-view-dev`.
+2. Open a game details page in Steam. Check that Armada View changes to that game's name or app ID. Open a second game and check that Armada View changes again. Leave the library details page and check for `No game` if nothing is running.
+3. For changes to running-game detection, start an installed test game, leave its details page, and check that Armada View still shows it. Exit the game and check that Armada View returns to the current library selection or `No game`.
+4. Save the observed titles or screenshots with the PR results. Do not capture Steam sign-in screens or account details. Close Armada View and stop the test container when finished.
+
+The live session does not verify physical touch, power, hardware control, or Plasma app launch. Record those checks as not run unless a device covers them.
 
 ## Launch
 

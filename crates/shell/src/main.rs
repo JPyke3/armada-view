@@ -44,7 +44,15 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
-    let (_socket, window_size, session_connection) = match session_host() {
+    let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
+    let desktop_scale = if windowed { 0.5 } else { 1.0 };
+    let fallback_size = Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT);
+    let host = if windowed {
+        Err(apps::launch::Failure::NoBottom)
+    } else {
+        session_host()
+    };
+    let (_socket, window_size, session_connection) = match host {
         Ok((socket, output, connection)) => (
             Some(socket),
             output.logical,
@@ -52,23 +60,31 @@ fn main() -> iced::Result {
         ),
         Err(reason) => (
             None,
-            display::output_size()
-                .map_or(Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT), |size| {
-                    size.logical
-                }),
+            if windowed {
+                fallback_size
+            } else {
+                display::output_size().map_or(fallback_size, |size| size.logical)
+            },
             Err(reason),
         ),
     };
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
         .style(Shell::style)
-        .window_size(window_size)
-        .scale_factor(move |_| f64::from(navigation::scale(window_size)))
-        .position(iced::window::Position::Specific(Point::ORIGIN))
-        .decorations(false)
+        .window_size(iced::Size::new(
+            window_size.width * desktop_scale,
+            window_size.height * desktop_scale,
+        ))
+        .scale_factor(move |_| f64::from(navigation::scale(window_size) * desktop_scale))
+        .position(if windowed {
+            iced::window::Position::Default
+        } else {
+            iced::window::Position::Specific(Point::ORIGIN)
+        })
+        .decorations(windowed)
         .resizable(false)
         .subscription(Shell::subscription)
-        .run_with(move || Shell::boot(window_size, session_connection))
+        .run_with(move || Shell::boot(window_size, windowed, session_connection))
 }
 
 fn session_host() -> Result<
@@ -108,6 +124,7 @@ struct Shell {
     performance: Performance,
     status: status::Status,
     window_size: iced::Size,
+    windowed: bool,
     paths: Paths,
     library_poll: Option<Instant>,
     library_pending: bool,
@@ -120,6 +137,9 @@ struct Paths {
     runtime: PathBuf,
     selection: Option<PathBuf>,
     steam_root: PathBuf,
+    steam_proc: Option<PathBuf>,
+    steam_registry: PathBuf,
+    steam_targets: Option<PathBuf>,
 }
 
 enum DeviceEnv {
@@ -139,6 +159,7 @@ struct LibraryFrame {
 impl Shell {
     fn boot(
         window_size: iced::Size,
+        windowed: bool,
         sessions: Result<(session_host::Connection, (u32, u32)), apps::launch::Failure>,
     ) -> (Self, Task<Message>) {
         let settings_path = Settings::path();
@@ -173,6 +194,7 @@ impl Shell {
             performance: Performance::default(),
             status: status::Status::default(),
             window_size,
+            windowed,
             paths: Paths::from_env(),
             library_poll: None,
             library_pending: false,
@@ -398,11 +420,10 @@ impl Shell {
         let now = Instant::now();
         let size = state.layout_size();
         if let session::Mode::Overview(selected) = state.session_frame.mode {
-            return navigation::single_contact(session_ui::overview(
-                state.session_cards(),
-                selected,
-                size,
-            ));
+            return navigation::single_contact(
+                session_ui::overview(state.session_cards(), selected, size),
+                state.windowed,
+            );
         }
         if let Some(start) = state.idle.ambient_since() {
             return state.game_view(size, Some(AmbientFrame::at(start, now)));
@@ -452,6 +473,7 @@ impl Shell {
                 page_offset: state.motion.page.value(now),
                 tab_position: state.motion.tab.value(now),
             },
+            state.windowed,
             Message::Navigate,
         )
     }
@@ -672,12 +694,15 @@ impl Shell {
         self.library_poll = Some(now);
         self.library_pending = true;
         let root = self.paths.steam_root.clone();
+        let proc = self.paths.steam_proc.clone();
+        let registry = self.paths.steam_registry.clone();
+        let targets = self.paths.steam_targets.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let running = steam::running_app(&root)?;
+                    let running = steam::running_app(&root, &registry, proc.as_deref())?;
                     let browsing = if running == Selection::None {
-                        steam::browsing_app()
+                        steam::browsing_app(targets.as_deref())
                     } else {
                         Selection::None
                     };
@@ -1004,11 +1029,18 @@ impl Paths {
             .or_else(|| std::env::var_os("STEAM_ROOT"))
             .map(PathBuf::from)
             .unwrap_or_else(default_steam_root);
+        let steam_proc = std::env::var_os("ARMADA_VIEW_STEAM_PROC").map(PathBuf::from);
+        let steam_registry = std::env::var_os("ARMADA_VIEW_STEAM_REGISTRY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| steam_root.join("registry.vdf"));
         Self {
             device_env,
             runtime,
             selection,
             steam_root,
+            steam_proc,
+            steam_registry,
+            steam_targets: std::env::var_os("ARMADA_VIEW_STEAM_TARGETS").map(PathBuf::from),
         }
     }
 }

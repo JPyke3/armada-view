@@ -6,11 +6,47 @@ use iced::{
 
 pub(crate) fn single_contact<'a, Message: 'a>(
     controls: Element<'a, Message>,
+    simulate_touch: bool,
 ) -> Element<'a, Message> {
-    Element::new(SingleContact(controls))
+    Element::new(SingleContact(controls, simulate_touch))
 }
 
-struct SingleContact<'a, Message>(Element<'a, Message>);
+struct SingleContact<'a, Message>(Element<'a, Message>, bool);
+
+const MOUSE_FINGER: touch::Finger = touch::Finger(u64::MAX);
+
+fn mouse_as_touch(event: Event, cursor: mouse::Cursor, contact: Option<Contact>) -> Event {
+    use mouse::{Button::Left, Event::*};
+    use touch::Event::{FingerLifted, FingerLost, FingerMoved, FingerPressed};
+
+    let id = MOUSE_FINGER;
+    let touch = match (&event, contact) {
+        (Event::Mouse(ButtonPressed(Left)), None) => cursor
+            .position()
+            .map(|position| FingerPressed { id, position }),
+        (Event::Mouse(CursorMoved { position }), Some(active)) if active.id == id => {
+            Some(FingerMoved {
+                id,
+                position: *position,
+            })
+        }
+        (Event::Mouse(ButtonReleased(Left)), Some(active)) if active.id == id => {
+            Some(match cursor.position() {
+                Some(position) => FingerLifted { id, position },
+                None => FingerLost {
+                    id,
+                    position: active.position,
+                },
+            })
+        }
+        (Event::Mouse(CursorLeft), Some(active)) if active.id == id => Some(FingerLost {
+            id,
+            position: active.position,
+        }),
+        _ => None,
+    };
+    touch.map_or(event, Event::Touch)
+}
 
 #[derive(Clone, Copy)]
 struct Contact {
@@ -120,6 +156,11 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         viewport: &Rectangle,
     ) -> event::Status {
         let contact = tree.state.downcast_mut::<Option<Contact>>();
+        let event = if self.1 {
+            mouse_as_touch(event, cursor, *contact)
+        } else {
+            event
+        };
         let mut dispatch = |event, cursor| {
             self.0.as_widget_mut().on_event(
                 &mut tree.children[0],
