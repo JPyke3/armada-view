@@ -1,6 +1,6 @@
 # Missing game artwork
 
-The presenting panel names the selected game and says the artwork is unavailable. The window title ends in `no art`.
+When the Game screen cannot find the hero, it names the game and shows `Artwork unavailable`. A cached logo can still appear. The window title ends in `no art`.
 
 ## Sub-features
 
@@ -9,8 +9,7 @@ The presenting panel names the selected game and says the artwork is unavailable
 
 ## How to get to it (user POV)
 
-- Open the second screen while a game is selected in Steam game mode.
-- App 730 is named Counter-Strike 2 and its library cache has no hero.
+- Open the Game screen while a game is running or selected in Steam and its library cache has no hero.
 
 ## Driving it with cargo xtask
 
@@ -27,4 +26,4 @@ Preconditions:
 
 - A hero file for app 730 turns this screen into the selected-artwork screen. The fixture steam root starts empty.
 - The title is `Armada View - 730 no art`. A title that is only `Armada View - 730` means a hero file was found.
-- The panel polls every 200 ms. The drive writes the selection after launch and waits for the title.
+- The fixture supplies neither a hero nor a logo. It does not check the missing-hero layout with a cached logo.

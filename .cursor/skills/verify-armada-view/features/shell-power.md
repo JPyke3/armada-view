@@ -9,8 +9,8 @@ Power feed shows session suspend and resume on the panel. Suspended replaces the
 
 ## How to get to it (user POV)
 
-- Look at the panel while it reads `No game selected`.
-- Suspend the machine, then resume it.
+- With a session feed available, suspend and resume while the bottom screen is presenting.
+- For this recipe, start with no game selected. Armada does not publish the feed, so the recipe supplies both states.
 
 ## Driving it with cargo xtask
 
