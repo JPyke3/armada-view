@@ -136,12 +136,14 @@ fn check_black(png: &Path, has_logo: bool) -> Result<(), String> {
         return Err(format!("unexpected RGB byte count {}", output.stdout.len()));
     }
     let mut peak = 0;
+    let (mut left, mut right) = (width, 0);
     for (index, pixel) in output.stdout.chunks_exact(3).enumerate() {
         if pixel == [0, 0, 0] {
             continue;
         }
         let (x, y) = (index % width, index / width);
-        let inside_logo = x.abs_diff(width / 2) <= 220 && y.abs_diff(height / 2) <= 90;
+        let inside_logo =
+            x.abs_diff(width / 2) <= width * 3 / 8 && y.abs_diff(height / 2) <= height / 5;
         if !has_logo
             || !inside_logo
             || pixel[0] != pixel[1]
@@ -151,9 +153,18 @@ fn check_black(png: &Path, has_logo: bool) -> Result<(), String> {
             return Err(format!("unexpected ambient pixel {pixel:?} at ({x}, {y})"));
         }
         peak = peak.max(pixel[0]);
+        left = left.min(x);
+        right = right.max(x);
     }
-    if has_logo && peak < 8 {
-        return Err(format!("expected a visible dimmed logo, peak was {peak}"));
+    if has_logo {
+        if peak < 8 {
+            return Err(format!("expected a visible dimmed logo, peak was {peak}"));
+        }
+        if right - left < width / 2 || left.abs_diff(width - 1 - right) > width / 10 {
+            return Err(format!(
+                "expected a large centered logo, saw columns {left}..={right}"
+            ));
+        }
     }
     Ok(())
 }

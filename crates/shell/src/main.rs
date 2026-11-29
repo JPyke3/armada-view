@@ -9,6 +9,7 @@ mod apps;
 mod display;
 mod idle;
 mod logo;
+mod motion;
 mod navigation;
 mod performance;
 mod screens;
@@ -28,11 +29,12 @@ use iced::application::{Appearance, DefaultStyle};
 use iced::gradient::{Gradient, Linear};
 use iced::widget::{column, container, image, stack, text, Space};
 use iced::{
-    event, keyboard, mouse, touch, Background, Color, ContentFit, Element, Event, Fill, Point,
-    Radians, Subscription, Task, Theme,
+    event, keyboard, mouse, touch, Background, Color, ContentFit, Element, Event, Fill, Padding,
+    Point, Radians, Size, Subscription, Task, Theme, Vector,
 };
 use idle::Idle;
 use logo::LogoCache;
+use motion::{AmbientFrame, Motion};
 use navigation::{Action, Footer, Frame, Navigation, Screen};
 use performance::Performance;
 use settings::Settings;
@@ -74,6 +76,7 @@ struct Shell {
     settings_path: Option<PathBuf>,
     settings_error: Option<&'static str>,
     navigation: Navigation,
+    motion: Motion,
     apps: apps::Apps,
     control: screens::SettingsUi,
     performance: Performance,
@@ -128,6 +131,7 @@ impl Shell {
             settings_path,
             settings_error,
             navigation: Navigation::default(),
+            motion: Motion::default(),
             apps: apps::Apps::default(),
             control: screens::SettingsUi::default(),
             performance: Performance::default(),
@@ -181,7 +185,12 @@ impl Shell {
                 state.idle.interact(Instant::now());
             }
             Message::Apps(action) => return state.apps.update(action),
-            Message::Control(action) => return state.control.update(action),
+            Message::Control(action) => {
+                let previous = state.control.depth();
+                let task = state.control.update(action);
+                state.animate_settings_page(previous);
+                return task;
+            }
             Message::Performance(section) => state.performance.select(section),
             Message::Navigate(action)
                 if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
@@ -196,8 +205,10 @@ impl Shell {
             Message::PreviewAmbient if state.navigation.screen() == Screen::Settings => {
                 state.control.close();
                 state.navigation.update(Action::Close);
-                state.idle.preview();
+                state.motion = Motion::default();
+                state.idle.preview(Instant::now());
             }
+            Message::Animate => {}
             _ => {}
         }
         Task::none()
@@ -214,7 +225,9 @@ impl Shell {
         if previous == Screen::Settings {
             match action {
                 Action::Back => {
+                    let depth = self.control.depth();
                     self.control.back();
+                    self.animate_settings_page(depth);
                     return;
                 }
                 Action::Close | Action::Select(_) if !self.control.can_close() => return,
@@ -224,15 +237,38 @@ impl Shell {
         self.navigation.update(action);
         let current = self.navigation.screen();
         if previous != current {
+            let now = Instant::now();
+            match (previous.tab_position(), current.tab_position()) {
+                (None, Some(_)) => {
+                    self.motion.sheet.start(1.0, 0.0, now, 400);
+                    self.motion.page = Default::default();
+                    self.motion.tab = Default::default();
+                }
+                (Some(from), Some(to)) => {
+                    self.motion
+                        .tab
+                        .start(self.motion.tab.value(now), to, now, 290);
+                    self.motion.page.start((to - from).signum(), 0.0, now, 320);
+                }
+                (_, None) => self.motion = Motion::default(),
+            }
             if previous == Screen::Settings {
                 self.control.close();
             }
             if current == Screen::Performance {
                 self.performance.select(performance::Section::Frame);
             }
-            self.performance
-                .poll(Instant::now(), current == Screen::Performance);
-            self.idle.interact(Instant::now());
+            self.performance.poll(now, current == Screen::Performance);
+            self.idle.interact(now);
+        }
+    }
+
+    fn animate_settings_page(&mut self, previous: i8) {
+        let direction = (self.control.depth() - previous).signum();
+        if self.navigation.screen() == Screen::Settings && direction != 0 {
+            self.motion
+                .page
+                .start(f32::from(direction), 0.0, Instant::now(), 320);
         }
     }
 
@@ -257,15 +293,11 @@ impl Shell {
         };
     }
 
-    fn style(state: &Self, theme: &Theme) -> Appearance {
-        let mut style = theme.default_style();
-        style.background_color =
-            if visible(&state.host) == VisiblePhase::Presenting && state.idle.is_ambient() {
-                Color::BLACK
-            } else {
-                style::FIELD
-            };
-        style
+    fn style(_state: &Self, theme: &Theme) -> Appearance {
+        Appearance {
+            background_color: style::FIELD,
+            ..theme.default_style()
+        }
     }
 
     fn layout_size(&self) -> iced::Size {
@@ -276,21 +308,19 @@ impl Shell {
         )
     }
 
-    fn view(state: &Self) -> Element<Message> {
+    fn view(state: &Self) -> Element<'_, Message> {
         let phase = visible(&state.host);
         let host = match &state.host {
             Host::Secondary(host) if phase == VisiblePhase::Presenting => host,
             _ => return quiet(phase.label()),
         };
-        if state.idle.is_ambient() {
-            return match state.logo.get() {
-                Some(logo) => centered_logo(&logo.ambient),
-                None => Space::new(Fill, Fill).into(),
-            };
+        let now = Instant::now();
+        let size = state.layout_size();
+        if let Some(start) = state.idle.ambient_since() {
+            return state.game_view(size, Some(AmbientFrame::at(start, now)));
         }
         let screen = state.navigation.screen();
         let settings = screen == Screen::Settings;
-        let size = state.layout_size();
         let sheet = match screen {
             Screen::Game => None,
             Screen::Apps => Some(state.apps.view(size.width)),
@@ -309,12 +339,12 @@ impl Shell {
                 state.settings_error,
             )),
         };
-        state.navigation.view(
+        Navigation::view(
             Frame {
-                artwork: state.game_view(),
+                artwork: state.game_view(size, None),
                 status: state.status.view(size),
                 sheet,
-                footer: if settings && state.control.in_detail() {
+                footer: if settings && state.control.depth() != 0 {
                     Footer::Back
                 } else {
                     Footer::Tabs
@@ -326,64 +356,134 @@ impl Shell {
                 },
                 fullscreen: settings && state.control.fullscreen(),
                 size,
+                sheet_lift: state.motion.sheet.value(now),
+                page_offset: state.motion.page.value(now),
+                tab_position: state.motion.tab.value(now),
             },
             Message::Navigate,
         )
     }
 
-    fn game_view(&self) -> Element<'_, Message> {
+    fn game_view(&self, size: Size, ambient: Option<AmbientFrame>) -> Element<'_, Message> {
+        let scale = navigation::scale(size);
+        let padding = hero_padding(scale);
+        let hero = self.hero.as_deref();
+        let frame = ambient.as_ref();
+        let dim = frame.map_or(0.0, |frame| frame.dim);
         let logo = self.logo.get();
-        let screen = match &self.artwork {
-            ArtworkScreen::NoGame => {
-                let scale = navigation::scale(self.layout_size());
-                container(
-                    column![
-                        text("No game selected")
-                            .size(70.0 * scale)
-                            .font(style::SEMIBOLD)
-                            .color(style::INK),
-                        text("Choose a game on the main screen.")
-                            .size(36.0 * scale)
-                            .color(style::MUTED),
-                    ]
-                    .spacing(24.0 * scale),
-                )
-                .width(Fill)
-                .height(Fill)
-                .align_y(Vertical::Bottom)
-                .padding(
-                    iced::Padding::ZERO
-                        .left(56.0 * scale)
-                        .right(56.0 * scale)
-                        .bottom(240.0 * scale),
-                )
-                .style(field_style)
-                .into()
+        let initial_logo = logo.map(|logo| {
+            if hero.is_some() {
+                ContentFit::ScaleDown.fit(logo.size, Size::new(500.0 * scale, 230.0 * scale))
+            } else {
+                ContentFit::Contain.fit(logo.size, Size::new(440.0, 180.0))
             }
+        });
+        let mut scene = stack![].width(Fill).height(Fill);
+        if dim < 1.0 {
+            let tag_opacity = frame.map_or(1.0, |frame| frame.tag_opacity);
+            scene = scene.push(self.game_art(hero, initial_logo, scale, tag_opacity));
+            if frame.is_some() {
+                scene = scene.push(self.status.view(size));
+            }
+        }
+        if dim > 0.0 {
+            scene = scene.push(container(Space::new(Fill, Fill)).style(move |_| {
+                container::Style::from(Color {
+                    a: dim,
+                    ..Color::BLACK
+                })
+            }));
+        }
+        if let (Some(logo), Some(initial)) = (logo, initial_logo) {
+            let start = if hero.is_some() {
+                Point::new(padding.left, size.height - padding.bottom - initial.height)
+            } else {
+                centered(size, initial)
+            };
+            let end = ContentFit::Contain
+                .fit(logo.size, Size::new(size.width * 0.68, size.height * 0.36));
+            let travel = frame.map_or(0.0, |frame| frame.travel);
+            let lerp = |from, to| from + (to - from) * travel;
+            let bounds = Size::new(
+                lerp(initial.width, end.width),
+                lerp(initial.height, end.height),
+            );
+            let end = centered(size, end);
+            let offset = Vector::new(lerp(start.x, end.x), lerp(start.y, end.y));
+            let grayscale = frame.map_or(0.0, |frame| frame.grayscale);
+            scene = scene.push(motion::slide(
+                container(logo.view(bounds, grayscale, dim))
+                    .width(Fill)
+                    .height(Fill),
+                offset,
+            ));
+        }
+        scene.into()
+    }
+
+    fn game_art<'a>(
+        &'a self,
+        hero: Option<&'a Path>,
+        logo: Option<Size>,
+        scale: f32,
+        tag_opacity: f32,
+    ) -> Element<'a, Message> {
+        match &self.artwork {
+            ArtworkScreen::NoGame => container(
+                column![
+                    text("No game selected")
+                        .size(70.0 * scale)
+                        .font(style::SEMIBOLD)
+                        .color(style::INK),
+                    text("Choose a game on the main screen.")
+                        .size(36.0 * scale)
+                        .color(style::MUTED),
+                ]
+                .spacing(24.0 * scale),
+            )
+            .width(Fill)
+            .height(Fill)
+            .align_y(Vertical::Bottom)
+            .padding(
+                iced::Padding::ZERO
+                    .left(56.0 * scale)
+                    .right(56.0 * scale)
+                    .bottom(240.0 * scale),
+            )
+            .style(field_style)
+            .into(),
             ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
-                if let Some(path) = &self.hero {
-                    return hero(
+                if let Some(path) = hero {
+                    hero_art(
                         path,
                         label,
-                        logo.map(|logo| &logo.active),
-                        self.layout_size(),
+                        logo,
+                        scale,
                         self.running_game.is_some(),
-                    );
+                        tag_opacity,
+                    )
+                } else {
+                    name_only(label, logo.is_some())
                 }
-                name_only(label, logo.is_some())
             }
-        };
-        if let Some(logo) = logo {
-            stack![screen, centered_logo(&logo.active)].into()
-        } else {
-            screen
         }
     }
 
-    fn subscription(_state: &Self) -> Subscription<Message> {
+    fn subscription(state: &Self) -> Subscription<Message> {
+        let now = Instant::now();
+        let ambient_animating = state
+            .idle
+            .ambient_since()
+            .is_some_and(|start| now.saturating_duration_since(start) < AmbientFrame::DURATION);
+        let animate = if state.motion.active(now) || ambient_animating {
+            iced::time::every(Duration::from_millis(16)).map(|_| Message::Animate)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
+            animate,
             iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll),
             event::listen_with(|event, status, _| match event {
                 Event::Touch(touch::Event::FingerLifted { .. })
@@ -437,6 +537,7 @@ impl Shell {
                     .poll(now, previous, phase, self.settings.ambient_timeout());
             }
         } else if previous == VisiblePhase::Presenting {
+            self.motion = Motion::default();
             self.apps.dismiss_dialog();
             self.control.close();
             self.navigation.update(Action::Close);
@@ -506,6 +607,7 @@ impl Shell {
 
 #[derive(Debug, Clone)]
 enum Message {
+    Animate,
     Poll,
     Library(Result<LibraryFrame, String>),
     Activity { wake: bool },
@@ -550,40 +652,34 @@ fn artwork_message<'a>(
     }
 }
 
-fn centered_logo<'a>(handle: &image::Handle) -> Element<'a, Message> {
-    container(
-        image::Image::new(handle.clone())
-            .content_fit(ContentFit::Contain)
-            .width(logo::WIDTH)
-            .height(logo::HEIGHT),
+fn centered(viewport: Size, content: Size) -> Point {
+    Point::new(
+        (viewport.width - content.width) / 2.0,
+        (viewport.height - content.height) / 2.0,
     )
-    .center(Fill)
-    .into()
 }
 
-fn hero<'a>(
+fn hero_padding(scale: f32) -> Padding {
+    Padding::ZERO
+        .left(56.0 * scale)
+        .right(148.0 * scale)
+        .bottom(104.0 * scale)
+}
+
+fn hero_art<'a>(
     path: &'a Path,
     label: String,
-    logo: Option<&image::Handle>,
-    size: iced::Size,
+    logo: Option<Size>,
+    scale: f32,
     playing: bool,
+    tag_opacity: f32,
 ) -> Element<'a, Message> {
     let picture = image::Image::new(image::Handle::from_path(path))
         .content_fit(ContentFit::Cover)
         .width(Fill)
         .height(Fill);
-    let scale = navigation::scale(size);
-    let padding = iced::Padding::ZERO
-        .left(56.0 * scale)
-        .right(148.0 * scale)
-        .bottom(104.0 * scale);
     let title: Element<'_, Message> = match logo {
-        Some(handle) => {
-            container(image::Image::new(handle.clone()).content_fit(ContentFit::Contain))
-                .max_width(500.0 * scale)
-                .max_height(230.0 * scale)
-                .into()
-        }
+        Some(size) => Space::with_height(size.height).into(),
         None => text(label)
             .size(70.0 * scale)
             .font(style::SEMIBOLD)
@@ -599,14 +695,17 @@ fn hero<'a>(
             })
             .size(24.0 * scale)
             .font(style::SEMIBOLD)
-            .color(style::INK),
+            .color(Color {
+                a: tag_opacity,
+                ..style::INK
+            }),
             title,
         ]
         .spacing(28.0 * scale),
     )
     .width(Fill)
     .height(Fill)
-    .padding(padding)
+    .padding(hero_padding(scale))
     .align_y(Vertical::Bottom)
     .align_x(Horizontal::Left)
     .style(scrim_style);

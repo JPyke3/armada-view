@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the native Armada View redesign on an isolated Xvfb display."""
+"""Record the native Armada View UI on an isolated Xvfb display."""
 
 import argparse
 from contextlib import ExitStack
@@ -203,6 +203,59 @@ def walkthrough(d, work, stack):
         raise RuntimeError("The brightness fixture did not receive repeated edits")
 
 
+def navigation_motion(d):
+    time.sleep(.8)
+    for x, y, title in ((1178, 1015, "Apps"), (220, 998, "Performance"),
+                        (330, 998, "Settings"), (110, 998, "Apps"),
+                        (330, 998, "Settings")):
+        d.click(x, y)
+        d.expect(title)
+        time.sleep(.4)
+    d.click(260, 740)
+    time.sleep(.5)
+    d.click(650, 480)
+    time.sleep(.5)
+    for _ in range(2):
+        d.click(106, 994)
+        time.sleep(.5)
+    d.click(1178, 1015)
+    d.expect(str(APP_ID))
+    time.sleep(.5)
+
+
+def ambient_motion(d):
+    d.click(1178, 1015)
+    d.expect("Apps")
+    d.click(330, 998)
+    d.expect("Settings")
+    d.click(260, 740)
+    d.click(650, 371)
+    time.sleep(.5)
+    d.click(223, 476)
+    d.expect(f"{APP_ID} \\(ambient\\)")
+    time.sleep(2.0)
+    d.click(1178, 1015)
+    d.expect(str(APP_ID))
+    d.expect(f"{APP_ID} \\(ambient\\)")
+    time.sleep(2.0)
+    d.click(1178, 1015)
+    d.expect(str(APP_ID))
+    time.sleep(.7)
+
+
+def record(args, driver, name, rate, walkthrough):
+    with (driver.output / f"{name}-ffmpeg.log").open("wb") as log:
+        video = sp.Popen(["ffmpeg", "-nostdin", "-y", "-loglevel", "warning", "-f", "x11grab",
+                          "-framerate", str(rate), "-video_size", SIZE, "-i", driver.display,
+                          "-pix_fmt", "yuv420p", "-c:v", args.encoder, "-b:v", "4000k",
+                          "-movflags", "+faststart", str(driver.output / f"{name}.mp4")], stderr=log)
+        try:
+            time.sleep(.4)
+            walkthrough(driver)
+        finally:
+            stop(video, signal.SIGINT)
+
+
 def capture(args):
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -228,6 +281,8 @@ def capture(args):
                    ARMADA_VIEW_DEVICE_ENV=str(work / "device"), ARMADA_VIEW_SELECTION=str(work / "selection"),
                    ARMADA_VIEW_STEAM_ROOT=str(steam), ARMADA_VIEW_MANGOHUD_LOG_DIR=str(work / "mangohud"),
                    ARMADA_VIEW_CONTROL_SOCKET=str(work / "control.sock"))
+        if args.animations:
+            env["ARMADA_VIEW_AMBIENT_SECONDS"] = "5"
         for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(key, None)
         fixture_log = stack.enter_context((output / "control-fixture.log").open("wb"))
@@ -244,12 +299,12 @@ def capture(args):
         stack.callback(stop, shell)
         driver = Driver(display, output)
         driver.expect(str(APP_ID))
-        video_log = stack.enter_context((output / "ffmpeg.log").open("wb"))
-        video = sp.Popen(["ffmpeg", "-nostdin", "-y", "-loglevel", "warning", "-f", "x11grab", "-framerate", "24",
-                          "-video_size", SIZE, "-i", display, "-pix_fmt", "yuv420p", "-c:v", args.encoder,
-                          "-b:v", "3000k", "-movflags", "+faststart", str(output / "walkthrough.mp4")], stderr=video_log)
-        stack.callback(stop, video, signal.SIGINT)
-        walkthrough(driver, work, stack)
+        if args.animations:
+            time.sleep(.4)
+            record(args, driver, "controls-and-navigation", 60, navigation_motion)
+            record(args, driver, "ambient-logo", 60, ambient_motion)
+        else:
+            record(args, driver, "walkthrough", 24, lambda d: walkthrough(d, work, stack))
         print(output, flush=True)
 
 
@@ -259,6 +314,7 @@ def main():
     parser.add_argument("--steam-root", type=Path, default=Path.home() / ".local/share/Steam")
     parser.add_argument("--output", type=Path, default=ROOT / "target/redesign-evidence")
     parser.add_argument("--backend", default="wgpu", choices=("wgpu", "tiny-skia"))
+    parser.add_argument("--animations", action="store_true", help="Record the controls and ambient animations in separate clips")
     parser.add_argument("--encoder", default="libopenh264", help="MP4 video encoder (for example libx264)")
     capture(parser.parse_args())
 
