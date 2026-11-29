@@ -30,7 +30,7 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     };
     wake_with_mouse()?;
     let active = expect_title(&stamp.display, "Armada View - 424242")?;
-    capture_when(stamp, evidence, "active", &active, check_active)?;
+    capture_active(stamp, evidence, "active", &active, &window)?;
 
     let ambient = expect_title(&stamp.display, "Armada View - 424242 (ambient)")?;
     capture_when(stamp, evidence, "ambient", &ambient, |png| {
@@ -40,7 +40,7 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     xdotool(&stamp.display, &["windowfocus", "--sync", &window])?;
     xdotool(&stamp.display, &["key", "space"])?;
     expect_title(&stamp.display, &active)?;
-    capture_when(stamp, evidence, "awake", &active, check_active)?;
+    capture_active(stamp, evidence, "awake", &active, &window)?;
 
     expect_title(&stamp.display, &ambient)?;
     write_bytes(&library.join("424243/library_hero.png"), HERO_PNG)?;
@@ -67,12 +67,27 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn capture_active(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    title: &str,
+    window: &str,
+) -> Result<(), String> {
+    let mut x = "80";
+    capture_when(stamp, evidence, name, title, |png| {
+        x = if x == "80" { "84" } else { "80" };
+        xdotool(&stamp.display, &["mousemove", "--window", window, x, "80"])?;
+        check_active(png)
+    })
+}
+
 fn capture_when(
     stamp: &Instance,
     evidence: &Path,
     name: &str,
     expected_title: &str,
-    check: impl Fn(&Path) -> Result<(), String>,
+    mut check: impl FnMut(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
     let start = Instant::now();
     let png = evidence.join(format!("{name}.png"));
@@ -86,7 +101,7 @@ fn capture_when(
         capture(stamp, evidence, name, &title)?;
         match check(&png) {
             Ok(()) => return Ok(()),
-            Err(err) if start.elapsed() >= TIMEOUT - Duration::from_secs(1) => {
+            Err(err) if start.elapsed() >= Duration::from_secs(15) => {
                 return Err(format!("{name}: {err}"));
             }
             Err(_) => thread::sleep(Duration::from_millis(100)),

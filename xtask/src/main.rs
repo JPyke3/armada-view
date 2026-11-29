@@ -191,7 +191,7 @@ fn verify_all() -> Result<(), String> {
 fn verify(feature: &str) -> Result<(), String> {
     let fixture = fixture_for(feature)?;
     let ran = (|| {
-        if feature == "settings" {
+        if matches!(feature, "ambient-mode" | "settings") {
             launch_with_backend(fixture, "wgpu")?;
         } else {
             launch(fixture)?;
