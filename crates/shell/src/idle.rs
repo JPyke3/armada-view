@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 enum Activity {
     Active { last_interaction: Instant },
-    Ambient,
+    Ambient { since: Instant },
 }
 
 pub struct Idle {
@@ -41,17 +41,24 @@ impl Idle {
         }
         if let Activity::Active { last_interaction } = self.activity {
             if now.duration_since(last_interaction) >= timeout {
-                self.activity = Activity::Ambient;
+                self.preview(now);
             }
         }
     }
 
-    pub fn preview(&mut self) {
-        self.activity = Activity::Ambient;
+    pub fn preview(&mut self, now: Instant) {
+        self.activity = Activity::Ambient { since: now };
+    }
+
+    pub fn ambient_since(&self) -> Option<Instant> {
+        match self.activity {
+            Activity::Ambient { since } => Some(since),
+            Activity::Active { .. } => None,
+        }
     }
 
     pub fn is_ambient(&self) -> bool {
-        matches!(self.activity, Activity::Ambient)
+        self.ambient_since().is_some()
     }
 }
 

@@ -1,14 +1,12 @@
-use iced::widget::image::Handle;
-use image::imageops::FilterType;
-use image::RgbaImage;
+use ::image::imageops::FilterType;
+use ::image::RgbaImage;
+use iced::widget::{image, stack};
+use iced::{ContentFit, Element, Size};
 use std::fs::{self, Metadata};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
-
-pub const WIDTH: u16 = 440;
-pub const HEIGHT: u16 = 180;
 
 pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadata)> {
     fs::read_dir(app_cache)
@@ -37,36 +35,68 @@ pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadat
 }
 
 pub struct Logo {
-    pub active: Handle,
-    pub ambient: Handle,
+    pub size: Size,
+    active: image::Handle,
+    grayscale: image::Handle,
+    dimmed: image::Handle,
 }
 
 impl Logo {
     fn load(path: &Path) -> Option<Self> {
-        let decoded = image::open(path).ok()?;
-        let (max_width, max_height) = (2 * u32::from(WIDTH), 2 * u32::from(HEIGHT));
+        let decoded = ::image::open(path).ok()?;
+        let (max_width, max_height) = (1280, 640);
         let decoded = if decoded.width() > max_width || decoded.height() > max_height {
             decoded.resize(max_width, max_height, FilterType::Triangle)
         } else {
             decoded
         };
         let original = decoded.into_rgba8();
+        let mut grayscale = original.clone();
+        monochrome(&mut grayscale, 255);
         let mut dimmed = original.clone();
-        dim_logo(&mut dimmed);
+        monochrome(&mut dimmed, 32);
         let (width, height) = original.dimensions();
+        let handle = |pixels: RgbaImage| image::Handle::from_rgba(width, height, pixels.into_raw());
         Some(Self {
-            active: Handle::from_rgba(width, height, original.into_raw()),
-            ambient: Handle::from_rgba(width, height, dimmed.into_raw()),
+            size: Size::new(width as f32, height as f32),
+            active: handle(original),
+            grayscale: handle(grayscale),
+            dimmed: handle(dimmed),
         })
+    }
+
+    pub fn view<'a, Message: 'a>(
+        &self,
+        size: Size,
+        grayscale: f32,
+        dim: f32,
+    ) -> Element<'a, Message> {
+        let layer = |handle: &image::Handle, opacity| {
+            image(handle.clone())
+                .width(size.width)
+                .height(size.height)
+                .content_fit(ContentFit::Contain)
+                .opacity(opacity)
+        };
+        if dim >= 1.0 {
+            layer(&self.dimmed, 1.0).into()
+        } else if dim > 0.0 {
+            stack![layer(&self.grayscale, 1.0), layer(&self.dimmed, dim)].into()
+        } else if grayscale >= 1.0 {
+            layer(&self.grayscale, 1.0).into()
+        } else if grayscale > 0.0 {
+            stack![layer(&self.active, 1.0), layer(&self.grayscale, grayscale)].into()
+        } else {
+            layer(&self.active, 1.0).into()
+        }
     }
 }
 
-fn dim_logo(image: &mut RgbaImage) {
+fn monochrome(image: &mut RgbaImage, white: u32) {
     for pixel in image.pixels_mut() {
         let [red, green, blue, _] = pixel.0.map(u32::from);
         let luma = (2126 * red + 7152 * green + 722 * blue) / 10_000;
-        let dimmed = (luma * 32 / 255) as u8;
-        pixel.0[..3].fill(dimmed);
+        pixel.0[..3].fill((luma * white / 255) as u8);
     }
 }
 
@@ -126,7 +156,7 @@ mod tests {
             ],
         )
         .unwrap();
-        dim_logo(&mut logo);
+        monochrome(&mut logo, 32);
         let pixels: Vec<_> = logo.pixels().map(|pixel| pixel.0).collect();
         assert_eq!(pixels[0], [32, 32, 32, 255]);
         assert_eq!(pixels[1], [0, 0, 0, 0]);

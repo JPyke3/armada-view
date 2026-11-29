@@ -280,8 +280,12 @@ pub struct SettingsUi {
 }
 
 impl SettingsUi {
-    pub fn in_detail(&self) -> bool {
-        self.page != Page::Home
+    pub fn depth(&self) -> i8 {
+        match self.page {
+            Page::Home => 0,
+            Page::Group(_) => 1,
+            Page::Lighting | Page::Fan | Page::Ambient | Page::Device | Page::Calibration => 2,
+        }
     }
     pub fn fullscreen(&self) -> bool {
         self.page == Page::Fan

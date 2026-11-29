@@ -1,11 +1,12 @@
 mod touch;
 
+use crate::motion;
 use crate::style::{INK, MUTED, OUTLINE, PANEL, SHEET};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, column, container, horizontal_rule, row, rule, stack, svg, tooltip, Space,
 };
-use iced::{border, color, Color, Element, Fill, Padding, Size};
+use iced::{border, Color, Element, Fill, Padding, Size, Vector};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
@@ -17,6 +18,12 @@ pub enum Screen {
 }
 
 impl Screen {
+    pub fn tab_position(self) -> Option<f32> {
+        TABS.iter()
+            .position(|&(screen, _)| screen == self)
+            .map(|index| index as f32)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Game => "Game",
@@ -68,11 +75,13 @@ pub struct Frame<'a, Message> {
     pub footer_content: Option<Element<'a, Message>>,
     pub fullscreen: bool,
     pub size: Size,
+    pub sheet_lift: f32,
+    pub page_offset: f32,
+    pub tab_position: f32,
 }
 
 impl Navigation {
     pub fn view<'a, Message: Clone + 'a>(
-        &self,
         frame: Frame<'a, Message>,
         on_action: impl Fn(Action) -> Message,
     ) -> Element<'a, Message> {
@@ -84,6 +93,9 @@ impl Navigation {
             footer_content,
             fullscreen,
             size,
+            sheet_lift,
+            page_offset,
+            tab_position,
         } = frame;
         let scale = scale(size);
         let corner = button(
@@ -106,7 +118,7 @@ impl Navigation {
             border: border::rounded(border::top_left(48.0 * scale))
                 .width(1)
                 .color(OUTLINE),
-            ..button_style(status, false)
+            ..button_style(status, Some(PANEL))
         });
         let corner = tooltip(
             corner,
@@ -130,36 +142,15 @@ impl Navigation {
         if let Some(sheet) = sheet {
             let inset = 56.0 * scale;
             let switches: Element<'_, Message> = match footer {
-                Footer::Back => icon_button(BACK, "Back", false, scale, on_action(Action::Back)),
-                Footer::Tabs => container(
-                    row![
-                        icon_button(
-                            APPS,
-                            "Apps",
-                            self.0 == Screen::Apps,
-                            scale,
-                            on_action(Action::Select(Screen::Apps))
-                        ),
-                        icon_button(
-                            PULSE,
-                            "Performance",
-                            self.0 == Screen::Performance,
-                            scale,
-                            on_action(Action::Select(Screen::Performance))
-                        ),
-                        icon_button(
-                            SETTINGS,
-                            "Settings",
-                            self.0 == Screen::Settings,
-                            scale,
-                            on_action(Action::Select(Screen::Settings))
-                        ),
-                    ]
-                    .spacing(6.0 * scale),
-                )
-                .padding(6.0 * scale)
-                .style(move |_| container::Style::from(PANEL).border(border::rounded(32.0 * scale)))
-                .into(),
+                Footer::Back => icon_button(
+                    BACK,
+                    "Back",
+                    MUTED,
+                    Some(PANEL),
+                    scale,
+                    on_action(Action::Back),
+                ),
+                Footer::Tabs => tabs(tab_position, scale, &on_action),
             };
             let buttons = match footer_content {
                 Some(content) => row![switches, content]
@@ -179,12 +170,13 @@ impl Navigation {
             ]
             .height(166.0 * scale)
             .padding(Padding::ZERO.left(inset).right(inset));
+            let page = container(sheet)
+                .width(Fill)
+                .height(Fill)
+                .padding(Padding::ZERO.top(22.0 * scale).left(inset).right(inset))
+                .clip(true);
             let sheet = container(column![
-                container(sheet)
-                    .width(Fill)
-                    .height(Fill)
-                    .padding(Padding::ZERO.top(22.0 * scale).left(inset).right(inset))
-                    .clip(true),
+                motion::slide(page, Vector::new(page_offset * 104.0 * scale, 0.0)),
                 footer,
             ])
             .width(Fill)
@@ -197,10 +189,12 @@ impl Navigation {
                         .color(OUTLINE),
                 )
             });
+            let top = if fullscreen { 0.0 } else { status_height(size) };
+            let lift = sheet_lift * (size.height - top);
             layers = layers.push(
                 column![
-                    Space::with_height(if fullscreen { 0.0 } else { status_height(size) }),
-                    sheet
+                    Space::with_height(top),
+                    motion::slide(sheet, Vector::new(0.0, lift))
                 ]
                 .height(Fill),
             );
@@ -219,23 +213,66 @@ pub fn status_height(size: Size) -> f32 {
     112.0 * scale(size)
 }
 
+const TAB_WIDTH: f32 = 104.0;
+const TAB_HEIGHT: f32 = 98.0;
+const TAB_GAP: f32 = 6.0;
+const TABS: [(Screen, &str); 3] = [
+    (Screen::Apps, APPS),
+    (Screen::Performance, PULSE),
+    (Screen::Settings, SETTINGS),
+];
+
+fn tabs<'a, Message: Clone + 'a>(
+    position: f32,
+    scale: f32,
+    on_action: &impl Fn(Action) -> Message,
+) -> Element<'a, Message> {
+    let highlight = container(Space::new(TAB_WIDTH * scale, TAB_HEIGHT * scale))
+        .style(move |_| container::Style::from(INK).border(border::rounded(28.0 * scale)));
+    let rail = row![
+        Space::with_width(position * (TAB_WIDTH + TAB_GAP) * scale),
+        highlight
+    ];
+    let buttons = row(TABS.iter().enumerate().map(|(index, &(screen, path))| {
+        let ink = if (position - index as f32).abs() < 0.45 {
+            SHEET
+        } else {
+            MUTED
+        };
+        icon_button(
+            path,
+            screen.label(),
+            ink,
+            None,
+            scale,
+            on_action(Action::Select(screen)),
+        )
+    }))
+    .spacing(TAB_GAP * scale);
+    let rail_width = TAB_WIDTH * TABS.len() as f32 + TAB_GAP * (TABS.len() - 1) as f32;
+    container(stack![rail, buttons].width(rail_width * scale))
+        .padding(6.0 * scale)
+        .style(move |_| container::Style::from(PANEL).border(border::rounded(32.0 * scale)))
+        .into()
+}
+
 fn icon_button<'a, Message: Clone + 'a>(
     path: &str,
     label: &'static str,
-    selected: bool,
+    ink: Color,
+    background: Option<Color>,
     scale: f32,
     action: Message,
 ) -> Element<'a, Message> {
-    let ink = if selected { SHEET } else { MUTED };
     tooltip(
         button(container(icon(path, ink, 54.0 * scale)).center(Fill))
             .on_press(action)
-            .width(104.0 * scale)
-            .height(98.0 * scale)
+            .width(TAB_WIDTH * scale)
+            .height(TAB_HEIGHT * scale)
             .padding(0)
             .style(move |_, status| button::Style {
                 border: border::rounded(28.0 * scale),
-                ..button_style(status, selected)
+                ..button_style(status, background)
             }),
         label,
         tooltip::Position::Top,
@@ -243,16 +280,17 @@ fn icon_button<'a, Message: Clone + 'a>(
     .into()
 }
 
-fn button_style(status: button::Status, selected: bool) -> button::Style {
-    let fill = match (selected, status) {
-        (true, button::Status::Pressed) => color!(0xd2d2d4),
-        (true, _) => INK,
-        (false, button::Status::Pressed | button::Status::Hovered) => OUTLINE,
-        (false, _) => PANEL,
+fn button_style(status: button::Status, background: Option<Color>) -> button::Style {
+    let fill = match status {
+        button::Status::Pressed | button::Status::Hovered => Some(match background {
+            Some(_) => OUTLINE,
+            None => Color { a: 0.14, ..MUTED },
+        }),
+        _ => background,
     };
     button::Style {
-        background: Some(fill.into()),
-        text_color: if selected { SHEET } else { INK },
+        background: fill.map(Into::into),
+        text_color: INK,
         ..button::Style::default()
     }
 }
