@@ -55,6 +55,8 @@ METADATA
 flatpak build-finish --command=armada-view --socket=wayland \
     --filesystem=xdg-run/armada-bottom-env:ro \
     --filesystem=xdg-run/armada-view-feed:ro \
+    --filesystem=xdg-run/armada-view-frames:ro \
+    --filesystem=/run/armada/view-control.sock:ro \
     --filesystem='~/.local/share/armada-view/mangohud:ro' \
     --filesystem='~/.local/share/Steam:ro' "$flatpak_dir"
 flatpak build-export --arch=aarch64 "$workdir/repo" "$flatpak_dir" stable

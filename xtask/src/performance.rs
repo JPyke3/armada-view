@@ -1,5 +1,6 @@
 use super::{
-    capture, cleanup, expect_title, launch_with_backend, read_stamp, root, window_id, xdotool,
+    capture, cleanup, expect_title, launch_with_backend, read_stamp, root, window_id,
+    write_selection, xdotool,
 };
 use armada_view_core::{THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use std::fs::{self, File};
@@ -9,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 pub(super) fn preview() -> Result<(), String> {
-    launch_with_backend("presenting", "wgpu")?;
+    launch_with_backend("artwork-missing", "wgpu")?;
     let result = capture_preview();
     let cleaned = cleanup();
     result.and(cleaned)
@@ -45,15 +46,17 @@ fn capture_preview() -> Result<(), String> {
             ],
         )
     };
-    click(THOR_BOTTOM_WIDTH - 162.0, THOR_BOTTOM_HEIGHT - 128.0)?;
+    write_selection(&stamp.runtime_dir, 424242, "Midnight Ridge")?;
+    expect_title(&stamp.display, "Armada View - 424242 no art")?;
+    click(THOR_BOTTOM_WIDTH - 63.0, THOR_BOTTOM_HEIGHT - 63.0)?;
     thread::sleep(Duration::from_millis(300));
-    let log_dir = stamp.runtime_dir.join("mangohud");
+    let log_dir = stamp.runtime_dir.join("mangohud/424242");
     fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
     let evidence = root()?.join("target/verify-evidence/performance-overlay");
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
     let mut log = File::create(log_dir.join("preview.csv")).map_err(|err| err.to_string())?;
     write_trace(&mut log).map_err(|err| err.to_string())?;
-    click(THOR_BOTTOM_WIDTH - 286.0, THOR_BOTTOM_HEIGHT - 404.0)?;
+    click(220.0, THOR_BOTTOM_HEIGHT - 84.0)?;
     let title = expect_title(&stamp.display, "Armada View - Performance")?;
     let screenshot = evidence.join("performance.png");
     for retry in 0..8 {
@@ -65,14 +68,14 @@ fn capture_preview() -> Result<(), String> {
         capture(&stamp, &evidence, "performance", &title)?;
         let pixels = Command::new("convert")
             .arg(&screenshot)
-            .args(["-crop", "540x220+100+336", "-depth", "8", "rgb:-"])
+            .args(["-crop", "1000x230+80+532", "-depth", "8", "rgb:-"])
             .output()
             .map_err(|err| err.to_string())?;
         if pixels.status.success()
             && pixels
                 .stdout
                 .chunks_exact(3)
-                .filter(|rgb| rgb[0] < 150 && rgb[1] > 175 && rgb[2] > 225)
+                .filter(|rgb| rgb[0] < 170 && rgb[1] > 185 && rgb[2] > 150 && rgb[1] > rgb[2])
                 .count()
                 > 100
         {

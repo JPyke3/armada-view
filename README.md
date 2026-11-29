@@ -1,8 +1,8 @@
 # armada-view
 
-Second-screen shell for Armada game mode. The host model lives in `crates/core`. The iced window lives in `crates/shell`.
+Second-screen shell for Armada game mode. The host model lives in `crates/core`, the native window in `crates/shell`, and the Armada Control client in `crates/control`.
 
-See the [proposed bottom-screen design](design/README.md) for the editable Figcraft prototype and screen previews.
+See the [bottom-screen design](design/README.md) for the editable Figcraft prototype and the [native screenshots and walkthrough](docs/screenshots/redesign/README.md) for the implementation.
 
 ```
 cargo xtask ci
@@ -46,32 +46,40 @@ GitHub Actions builds both packages on pushes and pull requests. Publishing a Gi
 
 ## Performance overlay
 
-Open **Menu → Performance** on the bottom display. The frame time chart shows the last 12 seconds of samples and marks 16.7 ms, the frame time at 60 FPS. The cards below show GPU load, CPU load, and RAM used. The display stays active on Performance until you switch screens or game mode turns off the panel.
+Open the corner **Controls** button and choose **Performance**. Frame pacing shows the last 12 seconds of fresh frame-time samples. Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. A reading that the device does not report stays blank. Periodic samples cannot provide per-frame percentiles, so the MangoHUD feed does not fill in P99 or 1% low.
 
-Armada reads live [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging). It does not consume Steam's Gamescope-to-MangoApp frame feed. Without a fresh log, Armada shows the Linux system metrics it can read and leaves FPS and frame time blank. Hardware support varies by driver and sandbox permissions.
+Armada View can read real app-frame intervals from the [optional MangoApp exporter](integration/mangohud/README.md). Stock MangoApp does not export those intervals to a second client. You can also use [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging). Put each game's logs in its own app ID directory so Armada View does not reuse data from another game.
 
-1. Create the log directory with `mkdir -p "$HOME/.local/share/armada-view/mangohud"`.
-2. For a game that uses MangoHUD, add these options to its MangoHUD configuration. Expand `~` to your home directory if your MangoHUD version does not expand it.
+1. Create `~/.local/share/armada-view/mangohud/<appid>`. Replace `<appid>` with the game's Steam app ID.
+2. Add these options to the game's MangoHUD configuration. Replace the example app ID with yours. Expand `~` if your MangoHUD version does not expand it.
 
    ```ini
-   output_folder=~/.local/share/armada-view/mangohud
+   output_folder=~/.local/share/armada-view/mangohud/753640
    log_interval=200
    ram
    ```
 
-3. Start the game and press MangoHUD's logging shortcut, `Left Shift+F2`. To start logging automatically, add `autostart_log=1` to the MangoHUD configuration.
+3. Start the game and press `Left Shift+F2` to start logging. Add `autostart_log=1` to log at startup.
 
-Armada uses the newest active log in the directory. Use the directory for one game session at a time. Set `ARMADA_VIEW_MANGOHUD_LOG_DIR` before launching Armada to use another directory. Grant Flatpak read access if you use a directory outside the default location.
+Use `ARMADA_VIEW_MANGOHUD_LOG_DIR` to set a different parent directory. Grant Flatpak read access if it is outside the default location.
 
 Run `cargo xtask performance-preview` with Xvfb, xdotool, ImageMagick, and a Vulkan adapter such as Mesa Lavapipe to render the overlay with synthetic MangoHUD readings. The screenshot is at `target/verify-evidence/performance-overlay/performance.png`.
 
+## Apps and device controls
+
+Open **Controls** to browse the Plasma app catalog. To launch an app, Armada View must verify that its own Wayland connection belongs to the bottom Gamescope session. It does not fall back to the main display. The Flatpak does not launch host applications.
+
+**Settings** has six groups. With the [optional Armada Control companion bridge](integration/armada-control/README.md), you can edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Local ambient settings and bottom display information do not need the bridge.
+
+Use Armada Control on the main screen to edit game compatibility and launch policy, calibrate controllers or panel refresh, and set Steam's sleep-download policy. Armada View shows game profiles and supported panel calibration readings without editing them.
+
 ## Ambient mode
 
-Open **Menu**, choose **Settings**, and select an **Inactivity timeout** under **Ambient mode**. The default is 1 minute. The new timeout takes effect immediately and stays set after a restart.
+Open **Settings**, **Displays**, then **Ambient mode**. Choose the timeout or select **Preview ambient wake**. The default timeout is one minute. Armada View saves the new timeout immediately.
 
-When the timeout expires on Game, Apps, or Settings, the panel turns black and shows the selected game's Steam logo in very dark grayscale. If the game has no cached logo, the panel is entirely black. Touch the panel, move the pointer, or press a key in the window to wake it.
+Inactivity on the game view dims the Steam logo on black. If the game has no cached logo, the screen is black. Tap or press a key to wake the screen. A wake tap does not activate Controls.
 
-If no timeout is saved, you can set `ARMADA_VIEW_AMBIENT_SECONDS` to a positive whole number of seconds before launch.
+If no timeout is saved, set `ARMADA_VIEW_AMBIENT_SECONDS` to a positive whole number of seconds before launch.
 
 Run `cargo xtask verify --feature settings` to change the timeout in the fixture window and confirm that ambient mode starts. The screenshot is at `target/verify-evidence/settings/settings.png`.
 

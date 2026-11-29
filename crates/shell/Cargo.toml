@@ -9,10 +9,11 @@ name = "armada-view"
 path = "src/main.rs"
 
 [dependencies]
+armada-control-client = { path = "../control" }
 armada-view-core = { path = "../core" }
 freedesktop-desktop-entry = { version = "0.8.4", default-features = false }
 freedesktop-icons = "0.4.0"
-iced = { version = "0.13.1", default-features = false, features = ["advanced", "wgpu", "tiny-skia", "tokio", "fira-sans", "image", "svg"] }
+iced = { version = "0.13.1", default-features = false, features = ["advanced", "wgpu", "tiny-skia", "tokio", "fira-sans", "image", "svg", "canvas"] }
 image = { version = "0.24.9", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

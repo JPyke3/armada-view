@@ -1,16 +1,14 @@
-use super::{capture, current_title, expect_title, near, png_pixel, window_id, xdotool, Instance};
+use super::{capture, expect_title, window_id, xdotool, Instance};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
 const SETTINGS_TITLE: &str = "Armada View - Settings";
-const SELECTED: [u8; 3] = [138, 203, 255];
-const CHOICE_Y: u32 = 397;
-const FIFTEEN_SECONDS_X: u32 = 124;
-const ONE_MINUTE_X: u32 = 550;
+const GAME_TITLE: &str = "Armada View - No game";
 
 pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     let window = window_id(&stamp.display)?;
+    xdotool(&stamp.display, &["windowfocus", &window])?;
     let click = |x: u32, y: u32| {
         xdotool(
             &stamp.display,
@@ -20,78 +18,67 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
                 &window,
                 &x.to_string(),
                 &y.to_string(),
-                "click",
+                "sleep",
+                "0.12",
+                "mousedown",
                 "1",
+                "sleep",
+                "0.12",
+                "mouseup",
+                "1",
+                "sleep",
+                "0.25",
+                "mousemove",
+                "--window",
+                &window,
+                "640",
+                "95",
             ],
         )
     };
-
-    let no_game = expect_title(&stamp.display, "Armada View - No game")?;
-    capture_with_pixel(stamp, evidence, "apps", &no_game, (1005, 915), [37, 54, 74])?;
-    click(1078, 950)?;
-    capture_with_pixel(
-        stamp,
-        evidence,
-        "switcher",
-        &no_game,
-        (1020, 790),
-        [37, 54, 74],
-    )?;
-    click(1020, 790)?;
+    expect_title(&stamp.display, GAME_TITLE)?;
+    super::wait_for_field(stamp, evidence, "game", GAME_TITLE)?;
+    click(1177, 1017)?;
+    expect_title(&stamp.display, "Armada View - Apps")?;
+    capture(stamp, evidence, "apps", "Armada View - Apps")?;
+    click(330, 994)?;
     expect_title(&stamp.display, SETTINGS_TITLE)?;
-    capture_with_pixel(
-        stamp,
-        evidence,
-        "default",
-        SETTINGS_TITLE,
-        (ONE_MINUTE_X, CHOICE_Y),
-        SELECTED,
-    )?;
+    capture(stamp, evidence, "settings", SETTINGS_TITLE)?;
+    click(190, 753)?;
+    capture(stamp, evidence, "displays", SETTINGS_TITLE)?;
+    click(256, 293)?;
+    capture(stamp, evidence, "ambient-controls", SETTINGS_TITLE)?;
+    click(115, 349)?;
 
-    click(FIFTEEN_SECONDS_X, CHOICE_Y)?;
-    capture_with_pixel(
-        stamp,
-        evidence,
-        "settings",
-        SETTINGS_TITLE,
-        (FIFTEEN_SECONDS_X, CHOICE_Y),
-        SELECTED,
-    )?;
-
+    let start = Instant::now();
+    let config = stamp.runtime_dir.join("config/armada-view/settings.json");
+    while start.elapsed() < Duration::from_secs(5) {
+        if std::fs::read_to_string(&config)
+            .ok()
+            .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+            .is_some_and(|data| data["ambient_seconds"] == 15)
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    let saved =
+        std::fs::read_to_string(&config).map_err(|err| format!("{}: {err}", config.display()))?;
+    let saved: serde_json::Value = serde_json::from_str(&saved).map_err(|err| err.to_string())?;
+    if saved["ambient_seconds"] != 15 {
+        return Err("the Displays timeout did not persist as 15 seconds".into());
+    }
+    click(1177, 1017)?;
+    expect_title(&stamp.display, GAME_TITLE)?;
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(19) {
-        if current_title(&stamp.display)? == "Armada View - No game (ambient)" {
-            println!("settings ok {}", evidence.join("settings.png").display());
+        if super::current_title(&stamp.display)? == "Armada View - No game (ambient)" {
+            click(1177, 1017)?;
+            expect_title(&stamp.display, GAME_TITLE)?;
+            println!("settings ok; a tap on the Controls corner woke Ambient without opening Apps");
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
-    Err(
-        "changing the timeout to 15 seconds did not put the open Settings screen in ambient mode"
-            .into(),
-    )
-}
-
-fn capture_with_pixel(
-    stamp: &Instance,
-    evidence: &Path,
-    name: &str,
-    title: &str,
-    (x, y): (u32, u32),
-    expected: [u8; 3],
-) -> Result<(), String> {
-    let start = Instant::now();
-    loop {
-        capture(stamp, evidence, name, title)?;
-        let pixel = png_pixel(&evidence.join(format!("{name}.png")), x, y)?;
-        if near(pixel, expected) {
-            return Ok(());
-        }
-        if start.elapsed() >= Duration::from_secs(10) {
-            return Err(format!(
-                "{name}: expected {expected:?} at ({x}, {y}), saw {pixel:?}"
-            ));
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
+    Err("the saved timeout did not put the game view in Ambient mode".into())
 }

@@ -191,7 +191,11 @@ fn verify_all() -> Result<(), String> {
 fn verify(feature: &str) -> Result<(), String> {
     let fixture = fixture_for(feature)?;
     let ran = (|| {
-        launch(fixture)?;
+        if matches!(feature, "ambient-mode" | "settings") {
+            launch_with_backend(fixture, "wgpu")?;
+        } else {
+            launch(fixture)?;
+        }
         doctor()?;
         drive(feature)
     })();
@@ -274,6 +278,10 @@ fn launch_with_backend(fixture: &str, backend: &str) -> Result<(), String> {
         .env_remove("ARMADA_VIEW_SELECTION")
         .env_remove("ARMADA_VIEW_AMBIENT_SECONDS")
         .env("ARMADA_VIEW_MANGOHUD_LOG_DIR", runtime.join("mangohud"))
+        .env(
+            "ARMADA_VIEW_CONTROL_SOCKET",
+            runtime.join("no-control.sock"),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::from(
             shell_log.try_clone().map_err(|err| err.to_string())?,
@@ -434,13 +442,14 @@ fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
 
 fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     let cache = stamp.runtime_dir.join("steam/appcache/librarycache/570");
-    write_bytes(&cache.join("library_hero.png"), HERO_PNG)?;
+    let hero = cache.join("0123456789abcdef0123456789abcdef01234567/library_hero.png");
+    write_bytes(&hero, HERO_PNG)?;
     write_selection(&stamp.runtime_dir, 570, "Dota 2")?;
     let title = expect_title(&stamp.display, "Armada View - 570")?;
     wait_for_hero(stamp, evidence, "selected-without-logo", &title, false)?;
     write_bytes(&cache.join("logo.png"), LOGO_PNG)?;
     wait_for_hero(stamp, evidence, "selected", &title, true)?;
-    println!("artwork-selected ok");
+    println!("artwork-selected ok (hashed Steam hero)");
     Ok(())
 }
 
@@ -479,20 +488,14 @@ fn wait_for_hero(
     let mut last = String::from("no capture");
     while start.elapsed() < Duration::from_secs(15) {
         capture(stamp, evidence, name, title)?;
-        let sky = png_pixel(&png, 620, 70)?;
         let moon = png_pixel(&png, 620, 261)?;
-        let logo = png_pixel(&png, 185, 970)?;
+        let logo = artwork_logo(&png, LOGO_COLOR)?;
         let mean = png_mean(&png)?;
         let size = png_size(&png)?;
-        if near(sky, SKY)
-            && near(moon, MOON)
-            && near(logo, LOGO_COLOR) == show_logo
-            && mean > 0.2
-            && size == thor_bottom_px()
-        {
+        if near(moon, MOON) && logo == show_logo && mean > 0.14 && size == thor_bottom_px() {
             return Ok(());
         }
-        last = format!("size {size:?} mean {mean:.3} sky {sky:?} moon {moon:?} logo {logo:?}");
+        last = format!("size {size:?} mean {mean:.3} moon {moon:?} logo {logo}");
         thread::sleep(Duration::from_millis(100));
     }
     Err(format!(
@@ -500,10 +503,33 @@ fn wait_for_hero(
     ))
 }
 
-const SKY: [u8; 3] = [0x21, 0x30, 0x4c];
 const MOON: [u8; 3] = [0xf7, 0xf3, 0xea];
 const LOGO_COLOR: [u8; 3] = [0xf8, 0x37, 0xab];
-const FIELD: [u8; 3] = [0x0e, 0x14, 0x1b];
+const FIELD: [u8; 3] = [0x0b, 0x0b, 0x0c];
+
+fn artwork_logo(png: &Path, color: [u8; 3]) -> Result<bool, String> {
+    let output = Command::new("convert")
+        .arg(png)
+        .args([
+            "-alpha",
+            "off",
+            "-crop",
+            "560x330+24+670",
+            "+repage",
+            "-depth",
+            "8",
+            "rgb:-",
+        ])
+        .output()
+        .map_err(|err| format!("convert: {err}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    Ok(output
+        .stdout
+        .chunks_exact(3)
+        .any(|pixel| near([pixel[0], pixel[1], pixel[2]], color)))
+}
 
 fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<(), String> {
     let start = Instant::now();
@@ -518,8 +544,6 @@ fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<()
         let size = png_size(&png)?;
         let (_, peak) = label_band(&png)?;
         let same = selected.exists() && same_bytes(&png, &selected)?;
-        // The no-game label is the same dark field. Its ink peaks at the
-        // secondary gray; the missing-art name is white.
         if near(corner, FIELD)
             && !near(moon, MOON)
             && mean < 0.12
@@ -796,7 +820,7 @@ fn painted_quiet(path: &Path) -> Result<bool, String> {
         return Ok(false);
     }
     let (spread, peak) = label_band(path)?;
-    Ok(spread > 0.02 && peak > 0.4 && peak < 0.85)
+    Ok(spread > 0.02 && peak > 0.4)
 }
 
 fn label_band(path: &Path) -> Result<(f32, f32), String> {
@@ -806,7 +830,7 @@ fn label_band(path: &Path) -> Result<(f32, f32), String> {
             "-alpha",
             "off",
             "-crop",
-            "1000x180+120+450",
+            "1120x430+50+430",
             "+repage",
             "-format",
             "%[fx:standard_deviation] %[fx:maxima]",

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 pub const WIDTH: u16 = 440;
 pub const HEIGHT: u16 = 180;
 
-pub fn find_hashed(app_cache: &Path) -> Option<(PathBuf, Metadata)> {
+pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadata)> {
     fs::read_dir(app_cache)
         .ok()?
         .filter_map(Result::ok)
@@ -20,9 +20,12 @@ pub fn find_hashed(app_cache: &Path) -> Option<(PathBuf, Metadata)> {
             hash.len() == 40 && hash.iter().all(u8::is_ascii_hexdigit)
         })
         .filter_map(|entry| {
-            let path = entry.path().join("logo.png");
-            let metadata = path.metadata().ok()?;
-            metadata.is_file().then_some((path, metadata))
+            let folder = entry.path();
+            names.iter().find_map(|name| {
+                let path = folder.join(name);
+                let metadata = path.metadata().ok()?;
+                metadata.is_file().then_some((path, metadata))
+            })
         })
         .max_by(|(a_path, a_meta), (b_path, b_meta)| {
             a_meta
