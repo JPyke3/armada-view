@@ -6,23 +6,29 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub fn running_app(steam_root: &Path) -> Result<Selection, String> {
+pub fn running_app(
+    steam_root: &Path,
+    registry: &Path,
+    _proc_root: Option<&Path>,
+) -> Result<Selection, String> {
     #[cfg(target_os = "linux")]
     {
         let path = steam_root.join("logs/gameprocess_log.txt");
         match read_log_tail(&path) {
             Ok(Some((log, partial_start))) => {
-                return Ok(selection(running_in_log(&log, partial_start, pid_is_live)));
+                let proc_root = _proc_root.unwrap_or_else(|| Path::new("/proc"));
+                return Ok(selection(running_in_log(&log, partial_start, |pid| {
+                    pid_is_live(proc_root, pid)
+                })));
             }
             Ok(None) => {}
             Err(err) => return Err(format!("reading {}: {err}", path.display())),
         }
     }
-    let path = steam_root.join("registry.vdf");
-    match fs::read_to_string(&path) {
+    match fs::read_to_string(registry) {
         Ok(registry) => parse_running_app(&registry).map_err(|err| format!("registry: {err:?}")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Selection::None),
-        Err(err) => Err(format!("reading {}: {err}", path.display())),
+        Err(err) => Err(format!("reading {}: {err}", registry.display())),
     }
 }
 
@@ -46,8 +52,8 @@ fn read_log_tail(path: &Path) -> io::Result<Option<(Vec<u8>, bool)>> {
 }
 
 #[cfg(target_os = "linux")]
-fn pid_is_live(pid: u32) -> bool {
-    fs::read_to_string(format!("/proc/{pid}/stat"))
+fn pid_is_live(proc_root: &Path, pid: u32) -> bool {
+    fs::read_to_string(proc_root.join(format!("{pid}/stat")))
         .ok()
         .and_then(|stat| stat.rsplit_once(") ")?.1.as_bytes().first().copied())
         .is_some_and(|state| !matches!(state, b'Z' | b'X' | b'x'))
@@ -114,8 +120,13 @@ fn tracked_pid(action: &str, prefix: &str, suffix: &str) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-pub fn browsing_app() -> Selection {
-    selection(browser_route())
+pub fn browsing_app(targets: Option<&Path>) -> Selection {
+    selection(match targets {
+        Some(path) => fs::read(path)
+            .ok()
+            .and_then(|data| browsing_in_targets(&data)),
+        None => browser_route(),
+    })
 }
 
 fn browser_route() -> Option<AppId> {

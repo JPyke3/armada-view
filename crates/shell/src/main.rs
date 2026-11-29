@@ -45,23 +45,34 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
-    let window_size = initial_window_size();
+    let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
+    let window_size = initial_window_size(windowed);
+    let desktop_scale = if windowed { 0.5 } else { 1.0 };
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
         .style(Shell::style)
-        .window_size(window_size)
-        .scale_factor(move |_| f64::from(navigation::scale(window_size)))
-        .position(iced::window::Position::Specific(Point::ORIGIN))
-        .decorations(false)
+        .window_size(iced::Size::new(
+            window_size.width * desktop_scale,
+            window_size.height * desktop_scale,
+        ))
+        .scale_factor(move |_| f64::from(navigation::scale(window_size) * desktop_scale))
+        .position(if windowed {
+            iced::window::Position::Default
+        } else {
+            iced::window::Position::Specific(Point::ORIGIN)
+        })
+        .decorations(windowed)
         .resizable(false)
         .subscription(Shell::subscription)
-        .run_with(move || Shell::boot(window_size))
+        .run_with(move || Shell::boot(window_size, windowed))
 }
 
-fn initial_window_size() -> iced::Size {
-    #[cfg(target_os = "linux")]
-    if let Some(size) = display::output_size() {
-        return size;
+fn initial_window_size(windowed: bool) -> iced::Size {
+    if !windowed {
+        #[cfg(target_os = "linux")]
+        if let Some(size) = display::output_size() {
+            return size;
+        }
     }
     iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT)
 }
@@ -82,6 +93,7 @@ struct Shell {
     performance: Performance,
     status: status::Status,
     window_size: iced::Size,
+    windowed: bool,
     paths: Paths,
     library_poll: Option<Instant>,
     library_pending: bool,
@@ -94,6 +106,9 @@ struct Paths {
     runtime: PathBuf,
     selection: Option<PathBuf>,
     steam_root: PathBuf,
+    steam_proc: Option<PathBuf>,
+    steam_registry: PathBuf,
+    steam_targets: Option<PathBuf>,
 }
 
 enum DeviceEnv {
@@ -111,7 +126,7 @@ struct LibraryFrame {
 }
 
 impl Shell {
-    fn boot(window_size: iced::Size) -> (Self, Task<Message>) {
+    fn boot(window_size: iced::Size, windowed: bool) -> (Self, Task<Message>) {
         let settings_path = Settings::path();
         let (settings, settings_error) = match settings_path.as_deref().map(Settings::load) {
             Some(Ok(Some(settings))) => (settings, None),
@@ -137,6 +152,7 @@ impl Shell {
             performance: Performance::default(),
             status: status::Status::default(),
             window_size,
+            windowed,
             paths: Paths::from_env(),
             library_poll: None,
             library_pending: false,
@@ -360,6 +376,7 @@ impl Shell {
                 page_offset: state.motion.page.value(now),
                 tab_position: state.motion.tab.value(now),
             },
+            state.windowed,
             Message::Navigate,
         )
     }
@@ -559,12 +576,15 @@ impl Shell {
         self.library_poll = Some(now);
         self.library_pending = true;
         let root = self.paths.steam_root.clone();
+        let proc = self.paths.steam_proc.clone();
+        let registry = self.paths.steam_registry.clone();
+        let targets = self.paths.steam_targets.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let running = steam::running_app(&root)?;
+                    let running = steam::running_app(&root, &registry, proc.as_deref())?;
                     let browsing = if running == Selection::None {
-                        steam::browsing_app()
+                        steam::browsing_app(targets.as_deref())
                     } else {
                         Selection::None
                     };
@@ -889,11 +909,18 @@ impl Paths {
             .or_else(|| std::env::var_os("STEAM_ROOT"))
             .map(PathBuf::from)
             .unwrap_or_else(default_steam_root);
+        let steam_proc = std::env::var_os("ARMADA_VIEW_STEAM_PROC").map(PathBuf::from);
+        let steam_registry = std::env::var_os("ARMADA_VIEW_STEAM_REGISTRY")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| steam_root.join("registry.vdf"));
         Self {
             device_env,
             runtime,
             selection,
             steam_root,
+            steam_proc,
+            steam_registry,
+            steam_targets: std::env::var_os("ARMADA_VIEW_STEAM_TARGETS").map(PathBuf::from),
         }
     }
 }

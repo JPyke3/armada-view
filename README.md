@@ -10,6 +10,32 @@ cargo xtask ci
 
 That command formats, runs clippy, runs the tests, exhausts the host state machine, and drives the window against a mock game-mode fixture.
 
+## Test locally with Steam
+
+Use an ARM64 Linux host with a Wayland desktop, a GPU render node, rootless Podman with crun, and the Rust build dependencies for Armada View.
+
+From this checkout, launch Steam Big Picture in a nested Gamescope window:
+
+```sh
+./scripts/dev-session.sh steam
+```
+
+The launcher pulls `ghcr.io/armada-os/armada:testing`, the published build of Armada's `main` branch. To use an image you built or pulled yourself, pass its local name after `steam`. Set `ARMADA_DEV_RENDER_NODE` if the launcher picks the wrong GPU.
+
+Steam uses the host's internet connection through Podman. The launcher omits the Steam Deck setup flags so you can sign in without scanning for Wi-Fi in the container. Steam saves its login, downloads, and artwork under `${XDG_DATA_HOME:-$HOME/.local/share}/armada-view/steam-home`. It does not mount your normal Steam profile.
+
+When Steam opens, launch Armada View from a second terminal in the same checkout:
+
+```sh
+./scripts/dev-session.sh view
+```
+
+Left-click and drag in the half-scale Thor window to simulate one finger. Open a game's details in Steam or start a game to exercise artwork lookup. A helper inside the container copies the library route to Armada View without exposing the Steam debugger to the host.
+
+Close Armada View independently. To stop Steam, run `podman stop armada-view-dev`. Steam data stays on disk. If you restart Steam, also restart Armada View so it reads process IDs from the new container.
+
+This mode does not boot the Armada OS. The Apps tab cannot launch Plasma apps because there is no trusted bottom Gamescope session. Armada Control hardware settings, suspend, panel power, and multitouch are not available.
+
 ## Install on Armada
 
 Download the ARM64 AppImage or Flatpak from [GitHub Releases](https://github.com/JPyke3/armada-view/releases).
