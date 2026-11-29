@@ -11,16 +11,13 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread;
-use std::time::Duration;
 
 const BOTTOM_ALIAS: &str = "gamescope-secondary";
 const BOTTOM_SERVICE: &str = "armada-bottom-gamescope.service";
-const STARTUP_WINDOW: Duration = Duration::from_millis(500);
 static LAUNCH_NUMBER: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct BottomDisplay {
+pub(crate) struct BottomDisplay {
     runtime: PathBuf,
     path: PathBuf,
     socket: SocketIdentity,
@@ -36,10 +33,11 @@ struct SocketIdentity {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Failure {
     NoBottom,
+    NoSessions,
     Entry,
     Unsupported,
     Launcher,
-    EarlyExit,
+    NoWindow,
     Exit,
 }
 
@@ -49,19 +47,20 @@ impl Failure {
             Self::NoBottom => {
                 "The bottom screen connection could not be verified. Nothing was opened."
             }
+            Self::NoSessions => "This bottom Gamescope does not provide app sessions.",
             Self::Entry => "This entry is no longer in your Plasma menu.",
             Self::Unsupported => {
                 "Only direct application launches are supported on the bottom screen."
             }
             Self::Launcher => "The bottom screen launcher could not confirm startup.",
-            Self::EarlyExit => "The launch command exited before startup could be confirmed.",
+            Self::NoWindow => "The app did not open a window on the bottom screen.",
             Self::Exit => "The application stopped with an error.",
         }
     }
 }
 
 impl BottomDisplay {
-    pub(super) fn for_shell() -> Option<Self> {
+    pub(crate) fn for_shell() -> Option<Self> {
         if env::var_os("WAYLAND_SOCKET").is_some() || inside_flatpak() {
             return None;
         }
@@ -94,95 +93,67 @@ impl BottomDisplay {
         })
     }
 
-    pub(super) fn open(self, id: &str, report: impl FnOnce(Result<(), Failure>)) {
-        let (mut child, socket) = match self.spawn(id) {
-            Ok(launch) => launch,
-            Err(reason) => return report(Err(reason)),
-        };
-        thread::sleep(STARTUP_WINDOW);
-        match child.try_wait() {
-            Ok(None) => report(Ok(())),
-            Ok(Some(status)) => {
-                eprintln!("armada-view: {id} exited during startup with {status}");
-                drop(socket);
-                return report(Err(if status.success() {
-                    Failure::EarlyExit
-                } else {
-                    Failure::Exit
-                }));
-            }
-            Err(err) => {
-                eprintln!("armada-view: checking {id} startup: {err}");
-                report(Err(Failure::Launcher));
-            }
-        }
-        match child.wait() {
-            Ok(status) if !status.success() => eprintln!("armada-view: {id} exited with {status}"),
-            Err(err) => eprintln!("armada-view: waiting for {id}: {err}"),
-            _ => {}
-        }
-        drop(socket);
+    pub(crate) fn pin(&self) -> Option<LaunchSocket> {
+        (Self::for_shell().as_ref() == Some(self))
+            .then(|| LaunchSocket::pin(self))
+            .flatten()
     }
+}
 
-    fn spawn(self, id: &str) -> Result<(Child, LaunchSocket), Failure> {
-        if Self::for_shell().as_ref() != Some(&self) {
-            return Err(Failure::NoBottom);
-        }
-        let locales = locales();
-        let entry = entries(&locales)
-            .find(|entry| entry.id() == id)
-            .filter(shown_in_plasma)
-            .ok_or(Failure::Entry)?;
-        let args = entry
-            .parse_exec_with_uris(&[], &locales)
-            .map_err(|_| Failure::Unsupported)?;
-        let (program, args) = args.split_first().ok_or(Failure::Unsupported)?;
-        if !direct_launch(&entry, program, args) {
+pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Failure> {
+    let locales = locales();
+    let entry = entries(&locales)
+        .find(|entry| entry.id() == id)
+        .filter(shown_in_plasma)
+        .ok_or(Failure::Entry)?;
+    let args = entry
+        .parse_exec_with_uris(&[], &locales)
+        .map_err(|_| Failure::Unsupported)?;
+    let (program, args) = args.split_first().ok_or(Failure::Unsupported)?;
+    if !direct_launch(&entry, program, args) {
+        return Err(Failure::Unsupported);
+    }
+    let mut command = Command::new("/usr/bin/dbus-run-session");
+    command
+        .arg("--dbus-daemon=/usr/bin/dbus-daemon")
+        .arg("--")
+        .arg(program)
+        .args(args)
+        .env("WAYLAND_DISPLAY", wayland)
+        .env("DISABLE_GAMESCOPE_WSI", "1")
+        .env("ARMADA_VIEW_SESSION", session)
+        .env("XDG_SESSION_TYPE", "wayland")
+        .env("XDG_CURRENT_DESKTOP", "KDE")
+        .env("GDK_BACKEND", "wayland")
+        .env("QT_QPA_PLATFORM", "wayland")
+        .env("MOZ_ENABLE_WAYLAND", "1")
+        .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
+        .env("SDL_VIDEODRIVER", "wayland")
+        .env("SDL_VIDEO_DRIVER", "wayland");
+    for inherited in [
+        "DISPLAY",
+        "XAUTHORITY",
+        "WAYLAND_SOCKET",
+        "GAMESCOPE_WAYLAND_DISPLAY",
+        "GAMESCOPE_XWAYLAND_DISPLAY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "DBUS_STARTER_ADDRESS",
+        "DBUS_STARTER_BUS_TYPE",
+        "DESKTOP_STARTUP_ID",
+        "XDG_ACTIVATION_TOKEN",
+    ] {
+        command.env_remove(inherited);
+    }
+    if let Some(dir) = entry.path().filter(|path| !path.is_empty()) {
+        if !Path::new(dir).is_absolute() {
             return Err(Failure::Unsupported);
         }
-        let socket = LaunchSocket::pin(&self).ok_or(Failure::NoBottom)?;
-        let mut command = Command::new("/usr/bin/dbus-run-session");
-        command
-            .arg("--dbus-daemon=/usr/bin/dbus-daemon")
-            .arg("--")
-            .arg(program)
-            .args(args)
-            .env("XDG_RUNTIME_DIR", &self.runtime)
-            .env("WAYLAND_DISPLAY", socket.name())
-            .env("GAMESCOPE_WAYLAND_DISPLAY", socket.name())
-            .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "KDE")
-            .env("GDK_BACKEND", "wayland")
-            .env("QT_QPA_PLATFORM", "wayland")
-            .env("MOZ_ENABLE_WAYLAND", "1")
-            .env("ELECTRON_OZONE_PLATFORM_HINT", "wayland")
-            .env("SDL_VIDEODRIVER", "wayland")
-            .env("SDL_VIDEO_DRIVER", "wayland");
-        for inherited in [
-            "DISPLAY",
-            "XAUTHORITY",
-            "WAYLAND_SOCKET",
-            "GAMESCOPE_XWAYLAND_DISPLAY",
-            "DBUS_SESSION_BUS_ADDRESS",
-            "DBUS_STARTER_ADDRESS",
-            "DBUS_STARTER_BUS_TYPE",
-            "DESKTOP_STARTUP_ID",
-            "XDG_ACTIVATION_TOKEN",
-        ] {
-            command.env_remove(inherited);
-        }
-        if let Some(dir) = entry.path().filter(|path| !path.is_empty()) {
-            if !Path::new(dir).is_absolute() {
-                return Err(Failure::Unsupported);
-            }
-            command.current_dir(dir);
-        }
-        let child = command.spawn().map_err(|err| {
-            eprintln!("armada-view: launching {id}: {err}");
-            Failure::Launcher
-        })?;
-        Ok((child, socket))
+        command.current_dir(dir);
     }
+    command.spawn().map_err(|err| {
+        eprintln!("armada-view: launching {id}: {err}");
+        Failure::Launcher
+    })
 }
 
 fn direct_launch(entry: &DesktopEntry, executable: &str, args: &[String]) -> bool {
@@ -348,7 +319,7 @@ fn flatpak_export(entry: &DesktopEntry, args: &[String]) -> bool {
     false
 }
 
-struct LaunchSocket(PathBuf);
+pub(crate) struct LaunchSocket(PathBuf);
 
 impl LaunchSocket {
     fn pin(target: &BottomDisplay) -> Option<Self> {
@@ -362,8 +333,8 @@ impl LaunchSocket {
         (SocketIdentity::connect(&socket.0)? == target.socket).then_some(socket)
     }
 
-    fn name(&self) -> &std::ffi::OsStr {
-        self.0.file_name().expect("launch socket has a file name")
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
     }
 }
 

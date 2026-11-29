@@ -105,10 +105,13 @@ dependencies = [
  "freedesktop-icons",
  "iced",
  "image",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "smithay-client-toolkit 0.19.2",
  "tokio",
+ "wayland-client",
+ "wayland-scanner",
 ]
 
 [[package]]

@@ -1,11 +1,6 @@
 //! Window for the second screen.
-//!
-//! The process environment decides which display the window opens on.
-//! `armada-run-bottom` sets that to the bottom gamescope. This process never
-//! rewrites `WAYLAND_DISPLAY`, so it cannot move itself onto the game display.
 
 mod apps;
-#[cfg(target_os = "linux")]
 mod display;
 mod idle;
 mod logo;
@@ -14,6 +9,10 @@ mod navigation;
 mod performance;
 mod screens;
 mod scroll;
+mod session;
+mod session_bar;
+mod session_host;
+mod session_ui;
 mod settings;
 mod status;
 mod steam;
@@ -46,8 +45,29 @@ use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
     let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
-    let window_size = initial_window_size(windowed);
     let desktop_scale = if windowed { 0.5 } else { 1.0 };
+    let fallback_size = Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT);
+    let host = if windowed {
+        Err(apps::launch::Failure::NoBottom)
+    } else {
+        session_host()
+    };
+    let (_socket, window_size, session_connection) = match host {
+        Ok((socket, output, connection)) => (
+            Some(socket),
+            output.logical,
+            Ok((connection, output.pixels)),
+        ),
+        Err(reason) => (
+            None,
+            if windowed {
+                fallback_size
+            } else {
+                display::output_size().map_or(fallback_size, |size| size.logical)
+            },
+            Err(reason),
+        ),
+    };
     iced::application(Shell::title, Shell::update, Shell::view)
         .theme(|_| Theme::Dark)
         .style(Shell::style)
@@ -64,17 +84,26 @@ fn main() -> iced::Result {
         .decorations(windowed)
         .resizable(false)
         .subscription(Shell::subscription)
-        .run_with(move || Shell::boot(window_size, windowed))
+        .run_with(move || Shell::boot(window_size, windowed, session_connection))
 }
 
-fn initial_window_size(windowed: bool) -> iced::Size {
-    if !windowed {
-        #[cfg(target_os = "linux")]
-        if let Some(size) = display::output_size() {
-            return size;
-        }
-    }
-    iced::Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT)
+fn session_host() -> Result<
+    (
+        apps::launch::LaunchSocket,
+        display::OutputSize,
+        session_host::Connection,
+    ),
+    apps::launch::Failure,
+> {
+    use apps::launch::{BottomDisplay, Failure};
+    let bottom = BottomDisplay::for_shell().ok_or(Failure::NoBottom)?;
+    let socket = bottom.pin().ok_or(Failure::NoBottom)?;
+    let output = display::output_size_on(socket.path()).ok_or(Failure::NoSessions)?;
+    let connection = session_host::Connection::connect(socket.path()).map_err(|err| {
+        eprintln!("armada-view: connecting to Gamescope app sessions: {err}");
+        Failure::NoSessions
+    })?;
+    Ok((socket, output, connection))
 }
 
 struct Shell {
@@ -89,6 +118,8 @@ struct Shell {
     navigation: Navigation,
     motion: Motion,
     apps: apps::Apps,
+    sessions: Result<session::Sessions, apps::launch::Failure>,
+    session_frame: session::Frame,
     control: screens::SettingsUi,
     performance: Performance,
     status: status::Status,
@@ -126,7 +157,11 @@ struct LibraryFrame {
 }
 
 impl Shell {
-    fn boot(window_size: iced::Size, windowed: bool) -> (Self, Task<Message>) {
+    fn boot(
+        window_size: iced::Size,
+        windowed: bool,
+        sessions: Result<(session_host::Connection, (u32, u32)), apps::launch::Failure>,
+    ) -> (Self, Task<Message>) {
         let settings_path = Settings::path();
         let (settings, settings_error) = match settings_path.as_deref().map(Settings::load) {
             Some(Ok(Some(settings))) => (settings, None),
@@ -148,6 +183,13 @@ impl Shell {
             navigation: Navigation::default(),
             motion: Motion::default(),
             apps: apps::Apps::default(),
+            sessions: sessions.and_then(|(wm, pixels)| {
+                session::Sessions::start(wm, pixels).map_err(|err| {
+                    eprintln!("armada-view: setting up app navigation: {err}");
+                    apps::launch::Failure::NoSessions
+                })
+            }),
+            session_frame: session::Frame::default(),
             control: screens::SettingsUi::default(),
             performance: Performance::default(),
             status: status::Status::default(),
@@ -172,6 +214,8 @@ impl Shell {
         let screen = state.navigation.screen();
         if state.idle.is_ambient() {
             format!("Armada View - {} (ambient)", state.artwork.title_suffix())
+        } else if matches!(state.session_frame.mode, session::Mode::Overview(_)) {
+            "Armada View - Overview".into()
         } else if screen == Screen::Game {
             format!("Armada View - {}", state.artwork.title_suffix())
         } else {
@@ -183,6 +227,7 @@ impl Shell {
         match message {
             Message::Poll => {
                 state.refresh();
+                state.sync_sessions();
                 let library = state.poll_library();
                 return if state.navigation.screen() == Screen::Settings {
                     Task::batch([library, state.control.poll()])
@@ -200,7 +245,24 @@ impl Shell {
             Message::Activity { wake } if wake || !state.idle.is_ambient() => {
                 state.idle.interact(Instant::now());
             }
-            Message::Apps(action) => return state.apps.update(action),
+            Message::Apps(action) => {
+                return state.apps.update(action, |id| {
+                    state
+                        .sessions
+                        .as_ref()
+                        .map_err(|reason| *reason)?
+                        .launch(id)
+                });
+            }
+            Message::WindowOpened(id) => {
+                return iced::window::change_mode(id, iced::window::Mode::Fullscreen);
+            }
+            Message::SessionUi(action) => {
+                if let Ok(sessions) = &state.sessions {
+                    sessions.action(action);
+                    state.idle.interact(Instant::now());
+                }
+            }
             Message::Control(action) => {
                 let previous = state.control.depth();
                 let task = state.control.update(action);
@@ -228,6 +290,31 @@ impl Shell {
             _ => {}
         }
         Task::none()
+    }
+
+    fn sync_sessions(&mut self) {
+        let Ok(sessions) = &self.sessions else { return };
+        for event in sessions.events() {
+            match event {
+                session::Event::Frame(frame) => {
+                    if frame.mode != self.session_frame.mode {
+                        self.idle.interact(Instant::now());
+                    }
+                    self.session_frame = frame;
+                }
+                session::Event::LaunchStatus(id, result) => {
+                    let _ = self
+                        .apps
+                        .update(apps::Action::LaunchStatus(id, result), |_| {
+                            Err(apps::launch::Failure::Launcher)
+                        });
+                    if result.is_ok() {
+                        self.navigation.update(Action::Close);
+                        self.motion = Motion::default();
+                    }
+                }
+            }
+        }
     }
 
     fn navigate(&mut self, action: Action) {
@@ -332,6 +419,12 @@ impl Shell {
         };
         let now = Instant::now();
         let size = state.layout_size();
+        if let session::Mode::Overview(selected) = state.session_frame.mode {
+            return navigation::single_contact(
+                session_ui::overview(state.session_cards(), selected, size),
+                state.windowed,
+            );
+        }
         if let Some(start) = state.idle.ambient_since() {
             return state.game_view(size, Some(AmbientFrame::at(start, now)));
         }
@@ -355,9 +448,13 @@ impl Shell {
                 state.settings_error,
             )),
         };
+        let mut artwork = state.game_view(size, None);
+        if screen == Screen::Game && !state.session_frame.apps.is_empty() {
+            artwork = stack![artwork, session_ui::dock(state.session_cards(), size)].into();
+        }
         Navigation::view(
             Frame {
-                artwork: state.game_view(size, None),
+                artwork,
                 status: state.status.view(size),
                 sheet,
                 footer: if settings && state.control.depth() != 0 {
@@ -379,6 +476,14 @@ impl Shell {
             state.windowed,
             Message::Navigate,
         )
+    }
+
+    fn session_cards(&self) -> Vec<session_ui::Card<'_>> {
+        self.session_frame
+            .apps
+            .iter()
+            .map(|app| self.apps.session_card(app))
+            .collect()
     }
 
     fn game_view(&self, size: Size, ambient: Option<AmbientFrame>) -> Element<'_, Message> {
@@ -499,8 +604,14 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let fullscreen = if matches!(state.sessions, Err(apps::launch::Failure::NoBottom)) {
+            Subscription::none()
+        } else {
+            iced::window::open_events().map(Message::WindowOpened)
+        };
         Subscription::batch([
             animate,
+            fullscreen,
             iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll),
             event::listen_with(|event, status, _| match event {
                 Event::Touch(touch::Event::FingerLifted { .. })
@@ -547,9 +658,16 @@ impl Shell {
         let now = Instant::now();
         let showing_performance =
             phase == VisiblePhase::Presenting && self.navigation.screen() == Screen::Performance;
+        if phase != previous {
+            if let Ok(sessions) = &self.sessions {
+                sessions.presenting(phase == VisiblePhase::Presenting);
+            }
+        }
         if phase == VisiblePhase::Presenting {
             self.status.poll(now);
-            if self.navigation.screen() == Screen::Game {
+            if self.navigation.screen() == Screen::Game
+                && self.session_frame.mode == session::Mode::Home
+            {
                 self.idle
                     .poll(now, previous, phase, self.settings.ambient_timeout());
             }
@@ -634,7 +752,9 @@ enum Message {
     Navigate(Action),
     SetAmbientTimeout(NonZeroU64),
     PreviewAmbient,
+    WindowOpened(iced::window::Id),
     Apps(apps::Action),
+    SessionUi(session_ui::Action),
     Control(screens::Action),
     Performance(performance::Section),
 }

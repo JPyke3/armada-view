@@ -1,7 +1,8 @@
 mod touch;
+pub(super) use touch::single_contact;
 
 use crate::motion;
-use crate::style::{INK, MUTED, OUTLINE, PANEL, SHEET};
+use crate::style::{GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL, SHEET};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
     button, column, container, horizontal_rule, row, rule, stack, svg, tooltip, Space,
@@ -99,6 +100,7 @@ impl Navigation {
             tab_position,
         } = frame;
         let scale = scale(size);
+        let sheet_open = sheet.is_some();
         let corner = button(
             container(icon(
                 if sheet.is_some() { CLOSE } else { SETTINGS },
@@ -117,9 +119,9 @@ impl Navigation {
         .padding(0)
         .style(move |_, status| button::Style {
             border: border::rounded(border::top_left(48.0 * scale))
-                .width(1)
+                .width(if sheet_open { 1 } else { 0 })
                 .color(OUTLINE),
-            ..button_style(status, Some(PANEL))
+            ..button_style(status, Some(if sheet_open { PANEL } else { GAME_CONTROLS }))
         });
         let corner = tooltip(
             corner,
@@ -200,7 +202,7 @@ impl Navigation {
                 .height(Fill),
             );
         }
-        touch::single_contact(
+        single_contact(
             layers.push(corner).width(Fill).height(Fill).into(),
             simulate_touch,
         )

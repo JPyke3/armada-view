@@ -7,6 +7,8 @@ use iced::{
     border, event, touch, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme,
     Vector,
 };
+use std::cell::Cell;
+use std::rc::Rc;
 
 const TOUCH_SLOP: f32 = 8.0;
 const THUMB_WIDTH: f32 = 8.0;
@@ -22,6 +24,7 @@ pub(super) fn vertical<Message, R>(
     Scroll {
         content,
         id: None,
+        remembered: None,
         size: Size::new(Length::Shrink, Length::Shrink),
     }
 }
@@ -29,12 +32,18 @@ pub(super) fn vertical<Message, R>(
 pub(super) struct Scroll<'a, Message, R = Renderer> {
     content: Element<'a, Message, Theme, R>,
     id: Option<Id>,
+    remembered: Option<Rc<Cell<f32>>>,
     size: Size<Length>,
 }
 
 impl<Message, R> Scroll<'_, Message, R> {
     pub(super) fn id(mut self, id: scrollable::Id) -> Self {
         self.id = Some(id.into());
+        self
+    }
+
+    pub(super) fn remember_offset(mut self, offset: Rc<Cell<f32>>) -> Self {
+        self.remembered = Some(offset);
         self
     }
 
@@ -264,7 +273,10 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
     }
 
     fn state(&self) -> tree::State {
-        tree::State::new(State::default())
+        tree::State::new(State {
+            offset: Offset::Absolute(self.remembered.as_ref().map_or(0.0, |offset| offset.get())),
+            ..State::default()
+        })
     }
 
     fn children(&self) -> Vec<Tree> {
@@ -525,6 +537,9 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
         let frame = Frame::new(layout, *viewport, state.offset);
         if frame.visible.width == 0.0 {
             return;
+        }
+        if let Some(offset) = &self.remembered {
+            offset.set(frame.translation.y);
         }
         let cursor = if matches!(
             state.interaction,

@@ -1,4 +1,4 @@
-mod launch;
+pub(super) mod launch;
 mod touch;
 
 use crate::scroll;
@@ -10,11 +10,13 @@ use iced::widget::{
     button, column, container, image, row, scrollable, stack, svg, text, Column, Row, Space,
 };
 use iced::{border, Background, Color, ContentFit, Element, Fill, Task};
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::env;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 const GRID: &str = "apps-grid";
 const COLUMNS: usize = 4;
@@ -49,7 +51,7 @@ pub(super) struct Apps {
     catalog: Option<Vec<AppTile>>,
     category: Category,
     sheet: Sheet,
-    bottom: Option<launch::BottomDisplay>,
+    scroll_position: Rc<Cell<f32>>,
 }
 
 impl Default for Apps {
@@ -58,7 +60,7 @@ impl Default for Apps {
             catalog: None,
             category: Category::All,
             sheet: Sheet::Browse,
-            bottom: launch::BottomDisplay::for_shell(),
+            scroll_position: Rc::default(),
         }
     }
 }
@@ -88,7 +90,11 @@ impl Apps {
         }
     }
 
-    pub(super) fn update(&mut self, action: Action) -> Task<Message> {
+    pub(super) fn update(
+        &mut self,
+        action: Action,
+        start: impl FnOnce(String) -> Result<(), launch::Failure>,
+    ) -> Task<Message> {
         match action {
             Action::Loaded(apps) => self.catalog = Some(apps),
             Action::ChooseCategory if matches!(self.sheet, Sheet::Browse) => {
@@ -98,13 +104,14 @@ impl Apps {
                 self.sheet = Sheet::Browse;
                 if self.category != category {
                     self.category = category;
+                    self.scroll_position.set(0.0);
                     return scrollable::snap_to(
                         scrollable::Id::new(GRID),
                         scrollable::RelativeOffset::START,
                     );
                 }
             }
-            Action::Launch(id) if matches!(self.sheet, Sheet::Browse) => return self.open(id),
+            Action::Launch(id) if matches!(self.sheet, Sheet::Browse) => self.open(id, start),
             Action::LaunchStatus(id, result) if matches!(&self.sheet, Sheet::Opening(opening) if *opening == id) =>
             {
                 self.sheet = match result {
@@ -114,7 +121,7 @@ impl Apps {
             }
             Action::Retry => {
                 if let Sheet::Failed { id, .. } = &self.sheet {
-                    return self.open(id.clone());
+                    self.open(id.clone(), start);
                 }
             }
             Action::Dismiss => {
@@ -125,31 +132,26 @@ impl Apps {
         Task::none()
     }
 
-    fn open(&mut self, id: String) -> Task<Message> {
-        if self.app(&id).is_none() {
-            return Task::none();
+    fn open(&mut self, id: String, start: impl FnOnce(String) -> Result<(), launch::Failure>) {
+        if self.app(&id).is_some() {
+            self.sheet = match start(id.clone()) {
+                Ok(()) => Sheet::Opening(id),
+                Err(reason) => Sheet::Failed { id, reason },
+            };
         }
-        self.sheet = Sheet::Opening(id.clone());
-        let bottom = self.bottom.clone();
-        let entry_id = id.clone();
-        let (send, receive) = iced::futures::channel::oneshot::channel();
-        let _ = std::thread::Builder::new()
-            .name("apps-launch".into())
-            .spawn(move || {
-                let report = |result| {
-                    let _ = send.send(result);
-                };
-                match bottom.or_else(launch::BottomDisplay::for_shell) {
-                    Some(target) => target.open(&entry_id, report),
-                    None => report(Err(launch::Failure::NoBottom)),
-                }
-            });
-        Task::perform(receive, move |result| {
-            Message::Apps(Action::LaunchStatus(
-                id.clone(),
-                result.unwrap_or(Err(launch::Failure::Launcher)),
-            ))
-        })
+    }
+
+    pub(super) fn session_card<'a>(
+        &'a self,
+        window: &'a crate::session::App,
+    ) -> crate::session_ui::Card<'a> {
+        let app = self.app(&window.desktop_id);
+        crate::session_ui::Card {
+            id: window.id,
+            label: app.map_or(window.label.as_str(), |app| app.name.as_str()),
+            icon: catalog_icon(app.and_then(|app| app.icon.as_ref())),
+            preview: window.preview.clone(),
+        }
     }
 
     pub(super) fn view(&self, width: f32) -> Element<'_, Message> {
@@ -188,7 +190,7 @@ impl Apps {
                 .center(Fill)
                 .into(),
             Some(_) if apps.is_empty() => column![Space::with_height(50), empty_catalog()].into(),
-            Some(_) => grid(&shown),
+            Some(_) => grid(&shown, self.scroll_position.clone()),
         };
         let browse = column![header, body].spacing(16).width(Fill).height(Fill);
         let dialog = match &self.sheet {
@@ -553,7 +555,7 @@ fn flatpak_icon(entry_path: &Path, name: &str) -> Option<PathBuf> {
         .map(|(_, path)| path)
 }
 
-fn grid<'a>(apps: &[&'a AppTile]) -> Element<'a, Message> {
+fn grid<'a>(apps: &[&'a AppTile], offset: Rc<Cell<f32>>) -> Element<'a, Message> {
     let rows = Column::with_children(apps.chunks(COLUMNS).map(|apps| {
         Row::with_children(apps.iter().copied().map(tile))
             .extend((apps.len()..COLUMNS).map(|_| Space::new(Fill, TILE_HEIGHT).into()))
@@ -564,6 +566,7 @@ fn grid<'a>(apps: &[&'a AppTile]) -> Element<'a, Message> {
     .spacing(4)
     .width(Fill);
     scroll::vertical(rows.into())
+        .remember_offset(offset)
         .id(scrollable::Id::new(GRID))
         .width(Fill)
         .height(Fill)

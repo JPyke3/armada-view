@@ -10,13 +10,26 @@ use smithay_client_toolkit::{
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
 };
+use std::{os::unix::net::UnixStream, path::Path};
 
-pub(super) fn output_size() -> Option<Size> {
+pub(super) struct OutputSize {
+    pub logical: Size,
+    pub pixels: (u32, u32),
+}
+
+pub(super) fn output_size() -> Option<OutputSize> {
     // An inherited socket is a one-shot connection reserved for iced.
     if std::env::var_os("WAYLAND_SOCKET").is_some() {
         return None;
     }
-    let connection = Connection::connect_to_env().ok()?;
+    read_output(Connection::connect_to_env().ok()?)
+}
+
+pub(super) fn output_size_on(socket: &Path) -> Option<OutputSize> {
+    read_output(Connection::from_socket(UnixStream::connect(socket).ok()?).ok()?)
+}
+
+fn read_output(connection: Connection) -> Option<OutputSize> {
     let (globals, mut queue) = registry_queue_init(&connection).ok()?;
     let mut state = Display {
         registry: RegistryState::new(&globals),
@@ -29,14 +42,10 @@ pub(super) fn output_size() -> Option<Size> {
     if outputs.next().is_some() {
         return None;
     }
-    logical_size(&state.outputs.info(&output)?)
+    sizes(&state.outputs.info(&output)?)
 }
 
-fn logical_size(info: &OutputInfo) -> Option<Size> {
-    if let Some((width, height)) = info.logical_size.filter(|&(w, h)| w > 0 && h > 0) {
-        return Some(Size::new(width as f32, height as f32));
-    }
-
+fn sizes(info: &OutputInfo) -> Option<OutputSize> {
     let mode = info.modes.iter().find(|mode| mode.current)?;
     let (width, height) = mode.dimensions;
     if width <= 0 || height <= 0 || info.scale_factor <= 0 {
@@ -49,7 +58,17 @@ fn logical_size(info: &OutputInfo) -> Option<Size> {
         _ => (width, height),
     };
     let scale = info.scale_factor as f32;
-    Some(Size::new(width as f32 / scale, height as f32 / scale))
+    let logical = info
+        .logical_size
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .map_or_else(
+            || Size::new(width as f32 / scale, height as f32 / scale),
+            |(w, h)| Size::new(w as f32, h as f32),
+        );
+    Some(OutputSize {
+        logical,
+        pixels: (width as u32, height as u32),
+    })
 }
 
 struct Display {

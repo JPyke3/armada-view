@@ -93,7 +93,13 @@ Run `cargo xtask performance-preview` with Xvfb, xdotool, ImageMagick, and a Vul
 
 ## Apps and device controls
 
-Open **Controls** to browse the Plasma app catalog. To launch an app, Armada View must verify that its own Wayland connection belongs to the bottom Gamescope session. It does not fall back to the main display. The Flatpak does not launch host applications.
+Open **Controls**, then **Apps**, to browse the Plasma app catalog. App sessions require native Armada View, such as the AppImage, and an Armada image with [bottom Gamescope app-session support](integration/gamescope/README.md). The Armada View Flatpak cannot launch host applications.
+
+Gamescope reserves a strip for Home and Overview. Apps use the rest of the bottom panel, so the controls cannot cover app content. Armada View does not launch apps on the main display or fall back to an unmanaged window. Only direct Wayland launches are supported.
+
+Use Armada View instead of a separate Plasma Mobile session on the bottom display. Armada View does not stop that session for you.
+
+Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
 
 **Settings** has six groups. With the [optional Armada Control companion bridge](integration/armada-control/README.md), you can edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Local ambient settings and bottom display information do not need the bridge.
 
