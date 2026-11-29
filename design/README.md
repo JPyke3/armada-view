@@ -14,9 +14,23 @@
 | --- | --- | --- |
 | ![A touch grid of Plasma applications with their installed icons](apps.png) | ![Frame rate, 1% low, and a twelve-second frame-time history](performance.png) | ![Six groups of Armada Control settings](settings.png) |
 
+## Try an app session
+
+Open **Review · two running apps** to start in Overview with Konsole and Dolphin. Tap the arrow beside a card to browse, then tap the preview to resume. The × closes just the app on that card. **Close all** clears both apps and returns home.
+
+Two buttons sit at the bottom right of each app. The circle takes you home without closing anything. The square opens Overview. In Overview the square is filled. Tap it again to resume the selected app. On the game artwork, tap an icon in the right-edge dock to resume that app directly. Open **Review · right-edge dock** to see it populated. Running apps share a translucent rail centered vertically on the right edge. The dock and Controls use the same 40% dark tint without an outer stroke. An inset divider separates adjacent apps. The icons stay opaque. The rail stays centered when only one app is running and disappears when the last app closes. Controls stays separate in the bottom-right corner.
+
+The controls use the Home and Overview shapes from [Android button navigation](https://support.google.com/android/answer/9079646?hl=en). Each icon has a larger touch target than its outline. Swiping between previews is optional.
+
+| Game artwork with two running apps | Session carousel |
+| --- | --- |
+| ![Konsole and Dolphin in a translucent dock midway down the right edge, separate from the corner Controls button](session-dock.png) | ![Konsole and Dolphin previews with a paging arrow and Home and Overview buttons at bottom right](session.png) |
+
+Konsole and Dolphin are interactive examples. The other launcher tiles retain their launch-feedback preview. The prototype does not start processes or manage real windows. In the native shell, request a normal window close so the app can ask about unsaved work. Keep the dock entry until the window closes.
+
 ## Display and touch
 
-The game view uses 620 × 540 design units. At 2× it matches the AYN Thor's 1240 × 1080 lower panel. Open and Close share the bottom-right 64 × 64 units, flush with both screen edges. Only the top and left edges of the button have a visible outline. Main sheets and settings pages are 484 units tall. Their top edge stays just below the 56-unit status strip, even on a page with only one setting. Detail pages put Back at bottom left and Close at bottom right. Pickers and confirmations open over the current page. Dismiss them before leaving it. Only the fan graph expands to the full lower panel; its corner buttons stay put.
+The game view uses 620 × 540 design units. At 2× it matches the AYN Thor's 1240 × 1080 lower panel. Open and Close share the bottom-right 64 × 64 units, flush with both screen edges. Open has no outline over the artwork. Close retains its outline on the sheet. Main sheets and settings pages are 484 units tall. Their top edge stays just below the 56-unit status strip, even on a page with only one setting. Detail pages put Back at bottom left and Close at bottom right. Pickers and confirmations open over the current page. Dismiss them before leaving it. Only the fan graph expands to the full lower panel; its corner buttons stay put.
 
 The grid, pulse, and sliders icons switch between Apps, Performance, and Settings. A light tile marks the active tool, and the heading names it. Performance also names the selected metric section beside its icons. Keep accessible names and selected or checked states in the native controls. Binary settings keep their label and show state through the thumb position rather than repeating “On” or “Off.” Actions with consequences keep their text. Activate on release inside the target. Never take focus from the main display.
 
