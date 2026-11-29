@@ -33,7 +33,7 @@ struct SocketIdentity {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Failure {
     NoBottom,
-    NoCompositor,
+    NoSessions,
     Entry,
     Unsupported,
     Launcher,
@@ -47,7 +47,7 @@ impl Failure {
             Self::NoBottom => {
                 "The bottom screen connection could not be verified. Nothing was opened."
             }
-            Self::NoCompositor => "App sessions could not start. Check that Sway is installed.",
+            Self::NoSessions => "This bottom Gamescope does not provide app sessions.",
             Self::Entry => "This entry is no longer in your Plasma menu.",
             Self::Unsupported => {
                 "Only direct application launches are supported on the bottom screen."
@@ -93,10 +93,6 @@ impl BottomDisplay {
         })
     }
 
-    pub(crate) fn runtime(&self) -> &Path {
-        &self.runtime
-    }
-
     pub(crate) fn pin(&self) -> Option<LaunchSocket> {
         (Self::for_shell().as_ref() == Some(self))
             .then(|| LaunchSocket::pin(self))
@@ -140,8 +136,6 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Fa
         "WAYLAND_SOCKET",
         "GAMESCOPE_WAYLAND_DISPLAY",
         "GAMESCOPE_XWAYLAND_DISPLAY",
-        "SWAYSOCK",
-        "I3SOCK",
         "DBUS_SESSION_BUS_ADDRESS",
         "DBUS_STARTER_ADDRESS",
         "DBUS_STARTER_BUS_TYPE",

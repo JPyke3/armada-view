@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Drive the native app-session UI on a private Wayland display, on a dev host.
+"""Check the Armada Gamescope patches or smoke-test a private patched compositor.
 
-Build armada-view separately. Requires a local systemd user manager, Sway, grim,
-Dolphin and Konsole. Use --tools /path/to/extracted/usr for unpacked Sway/Grim.
-The verifier refuses installed or running Armada bottom services; it does not
-install a unit, restart one, change the manager environment, or use host input.
+The smoke test needs a locally built Gamescope, Xwayland, a working Vulkan
+render device, and ffmpeg. It does not connect to a host display or service.
 """
 
 import argparse
 from array import array
-from contextlib import ExitStack, suppress
-import json
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
+import select
 import shutil
+import signal
 import socket
-import stat
 import struct
 import subprocess as sp
 import sys
@@ -23,18 +23,17 @@ import tempfile
 import time
 
 
-SCRIPT = Path(__file__).resolve()
-ROOT = SCRIPT.parent.parent
-SERVICE = "armada-bottom-gamescope.service"
-ALIAS = "gamescope-secondary"
+ROOT = Path(__file__).resolve().parent.parent
+PATCH_NAMES = ("0035-armada-app-session-control.patch", "0036-armada-app-session-strip.patch")
+BASE_PATHS = ("src", "protocol", "meson.build", "meson_options.txt")
+# Terra's OGC pin 4246b87f49d6116d5f863131dcc401fc52840644 plus Armada
+# 7c40e676 patches through 0034. Submodule contents are outside the fingerprint.
+BASE_HASH = "4563985b66e8e6a7c8ddbdd2efb116d3e84be5f17c6084267a20068836df76e0"
+MANAGER = "armada_session_manager_v1"
 WIDTH, HEIGHT = 1240, 1080
-HOME_TITLE = "Armada View - No game"
-APPS_TITLE = "Armada View - Apps"
-OVERVIEW_TITLE = "Armada View - Overview"
-DOLPHIN, KONSOLE, CONFIRM = "org.kde.dolphin", "org.kde.konsole", "test.armada.close"
-HOME_BAR, OVERVIEW_BAR = (1000, 1028), (1160, 1028)
-OVERVIEW_CLOSE, OVERVIEW_HOME = (1040, 144), (968, 1028)
-DOCK_CROP = "1124,421 100x238"
+BAR_WIDTH, STRIP = 320, 104
+CONTENT = HEIGHT - STRIP
+TIMEOUT = 12
 
 
 def require(condition, message):
@@ -42,527 +41,447 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def wait(label, read, timeout=12):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        try:
-            result = read()
-        except (FileNotFoundError, ConnectionRefusedError):
-            result = None
-        if result:
-            return result
-        time.sleep(0.1)
-    raise RuntimeError(f"Timed out: {label}")
+def patch_check(source, patch_dir):
+    with tempfile.TemporaryDirectory(prefix="armada-patch-check-", dir="/tmp") as tmp:
+        scratch = Path(tmp)
+        for name in BASE_PATHS:
+            path = source / name
+            if path.is_dir():
+                shutil.copytree(path, scratch / name, ignore=shutil.ignore_patterns("*.orig", "*.rej"))
+            else:
+                shutil.copyfile(path, scratch / name)
+        digest = hashlib.sha256()
+        for path in sorted((p for p in scratch.rglob("*") if p.is_file()), key=Path.as_posix):
+            blob = hashlib.sha256(path.read_bytes()).hexdigest()
+            digest.update(f"{blob}  {path.relative_to(scratch).as_posix()}\n".encode())
+        actual = digest.hexdigest()
+        require(actual == BASE_HASH, f"Wrong prepared Gamescope baseline: {source}\nExpected {BASE_HASH}\nGot      {actual}")
+        print(f"Prepared Gamescope baseline: {source} ({actual})", flush=True)
+        # Run outside the checkout, even if invoked from a Git hook or worktree.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        for name in PATCH_NAMES:
+            command = ["git", "apply", "--whitespace=nowarn"]
+            patch = patch_dir / name
+            sp.run([*command, "--check", str(patch)], cwd=scratch, env=env, check=True)
+            sp.run([*command, str(patch)], cwd=scratch, env=env, check=True)
+            print(f"Applied {patch.name} in order to the scratch tree.", flush=True)
 
 
-def in_staging_unit(pid):
-    return any(line.endswith("/" + SERVICE) for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines())
+def wl_string(value):
+    data = value.encode() + b"\0"
+    return struct.pack("=I", len(data)) + data + bytes(-len(data) % 4)
 
 
-def private_runtime():
-    require(in_staging_unit(os.getpid()) and os.getuid() != 0, "Run the verifier on a dev host, without sudo")
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    require(runtime.parent == Path("/tmp") and runtime.name.startswith("av-sess-")
-            and runtime == runtime.resolve() and runtime.stat().st_uid == os.getuid()
-            and stat.S_IMODE(runtime.stat().st_mode) == 0o700,
-            "Staging requires a fresh private runtime")
-    return runtime
-
-
-def connect(path, expected_pid=None):
-    """Connect to a socket inside the scratch runtime and verify its peer."""
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    path = Path(path)
-    require(path == path.resolve() and path.is_relative_to(runtime), f"Non-fixture socket: {path}")
-    require(stat.S_ISSOCK(path.lstat().st_mode), f"Not a socket: {path}")
-    sock = socket.socket(socket.AF_UNIX)
-    try:
-        sock.settimeout(3)
-        sock.connect(str(path))
-        pid, uid, _ = struct.unpack("=iII", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-        require(uid == os.getuid() and in_staging_unit(pid), f"Unexpected socket peer at {path}: {pid}")
-        require(expected_pid is None or pid == expected_pid, f"Wrong compositor at {path}: {pid}")
-        return sock, pid
-    except BaseException:
-        sock.close()
-        raise
-
-
-def exact(sock, length):
-    data = bytearray()
-    while len(data) < length:
-        chunk = sock.recv(length - len(data))
-        require(chunk, "Unexpected EOF from compositor")
-        data.extend(chunk)
-    return bytes(data)
+def read_string(payload, offset=0):
+    length, = struct.unpack_from("=I", payload, offset)
+    start = offset + 4
+    require(length > 0 and payload[start + length - 1:start + length] == b"\0", "Invalid Wayland string")
+    return payload[start:start + length - 1].decode(), start + (length + 3) // 4 * 4
 
 
 class Wayland:
-    """The registry and sync requests shared by the virtual pointer and close fixture."""
-
-    def __init__(self, sock):
-        self.sock = sock
-        self.next_id = 3
+    def __init__(self, stream):
+        self.stream = stream
+        self.ids = iter(range(3, 0xFF000000))
         self.globals = {}
+        self.handlers = {2: self.registry}
         self.send(1, 1, 2)  # wl_display.get_registry
         self.sync()
 
-    def new_id(self):
-        result = self.next_id
-        self.next_id += 1
-        return result
+    def registry(self, opcode, payload):
+        if opcode == 0:
+            name, = struct.unpack_from("=I", payload)
+            interface, end = read_string(payload, 4)
+            version, = struct.unpack_from("=I", payload, end)
+            self.globals[interface] = (name, version)
 
     def send(self, obj, opcode, *words, tail=b"", fd=None):
         payload = struct.pack(f"={len(words)}I", *words) + tail
         message = struct.pack("=II", obj, ((8 + len(payload)) << 16) | opcode) + payload
-        if fd is None:
-            self.sock.sendall(message)
-        else:
-            sent = self.sock.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [fd]))])
-            self.sock.sendall(message[sent:])
+        if fd is not None:
+            sent = self.stream.sendmsg([message], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array("i", [fd]))])
+            message = message[sent:]
+        self.stream.sendall(message)
 
-    def event(self):
-        obj, header = struct.unpack("=II", exact(self.sock, 8))
-        opcode = header & 0xFFFF
-        payload = exact(self.sock, (header >> 16) - 8)
-        if obj == 1 and opcode == 0:
-            raise RuntimeError(f"Wayland protocol error: {payload[12:].rstrip(bytes(1))!r}")
-        if obj == 2 and opcode == 0:  # wl_registry.global
-            name, length = struct.unpack_from("=II", payload)
-            interface = payload[8:8 + length - 1].decode()
-            self.globals[interface] = name
-        return obj, opcode, payload
+    def exact(self, length, deadline):
+        data = bytearray()
+        while len(data) < length:
+            self.stream.settimeout(max(0.001, deadline - time.monotonic()))
+            chunk = self.stream.recv(length - len(data))
+            require(chunk, "Unexpected EOF from Gamescope")
+            data.extend(chunk)
+        return bytes(data)
+
+    def until(self, label, ready):
+        deadline = time.monotonic() + TIMEOUT
+        while not ready():
+            try:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError
+                obj, header = struct.unpack("=II", self.exact(8, deadline))
+                size, opcode = header >> 16, header & 0xFFFF
+                require(size >= 8 and size % 4 == 0, "Invalid Wayland message length")
+                payload = self.exact(size - 8, deadline)
+            except TimeoutError:
+                raise RuntimeError(f"Timed out waiting for {label}") from None
+            if (obj, opcode) == (1, 0):
+                raise RuntimeError(f"Wayland protocol error: {read_string(payload, 8)[0]}")
+            if obj in self.handlers:
+                self.handlers[obj](opcode, payload)
+        self.stream.settimeout(TIMEOUT)
 
     def sync(self):
-        callback = self.new_id()
+        callback = next(self.ids)
+        self.handlers[callback] = lambda *_: self.handlers.pop(callback)
         self.send(1, 0, callback)  # wl_display.sync
-        while True:
-            obj, opcode, _ = self.event()
-            if (obj, opcode) == (callback, 0):
-                return
+        self.until("wl_display.sync", lambda: callback not in self.handlers)
 
-    def bind(self, interface):
-        require(interface in self.globals, f"Compositor does not advertise {interface}")
-        obj = self.new_id()
-        # wl_registry.bind(name, interface, version, id). Use only version 1 requests.
-        self.send(2, 0, self.globals[interface], tail=wl_string(interface) + struct.pack("=II", 1, obj))
+    def bind(self, interface, version=1):
+        name, actual = self.globals.get(interface, (None, 0))
+        require(actual >= version, f"Gamescope does not advertise {interface} v{version}")
+        obj = next(self.ids)
+        self.send(2, 0, name, tail=wl_string(interface) + struct.pack("=II", version, obj))
         return obj
 
 
-def wl_string(value):
-    value = value.encode() + bytes(1)
-    return struct.pack("=I", len(value)) + value + bytes(-len(value) % 4)
+def app_row(y):
+    if y == 0 or y == CONTENT - 1:
+        return b"\xff\x00\xff" * WIDTH  # first and last app rows
+    left, right = (b"\xff\x00\x00", b"\x00\x00\xff") if y // 41 % 2 else (b"\x00\x00\xff", b"\xff\xff\x00")
+    return left * 411 + right * (WIDTH - 411)
 
 
-class Pointer:
-    def __init__(self, sock):
-        self.wl = Wayland(sock)
-        manager = self.wl.bind("zwlr_virtual_pointer_manager_v1")
-        self.pointer = self.wl.new_id()
-        self.wl.send(manager, 0, 0, self.pointer)  # create_virtual_pointer on default seat
-        self.wl.sync()
-
-    def frame(self, opcode, *args):
-        stamp = (time.monotonic_ns() // 1_000_000) & 0xFFFFFFFF
-        self.wl.send(self.pointer, opcode, stamp, *args)
-        self.wl.send(self.pointer, 4)  # frame
-        self.wl.sync()
-
-    def move(self, x, y):
-        self.frame(1, x, y, WIDTH, HEIGHT)  # motion_absolute
-
-    def click(self, x, y):
-        self.move(x, y)
-        time.sleep(0.08)
-        self.frame(2, 0x110, 1)  # BTN_LEFT pressed
-        time.sleep(0.08)
-        self.frame(2, 0x110, 0)
-        # Leave the cursor on target until the UI processes the release.
+WHITE = b"\xff\xff\xff"
+GREEN = b"\x00\xff\x00"
+APP_PIXELS = b"".join(app_row(y) for y in range(CONTENT))
 
 
-def confirmation_fixture():
-    """Keep the same xdg_toplevel mapped after close until the user clicks it."""
-    runtime = private_runtime()
-    with connect(os.environ["WAYLAND_DISPLAY"])[0] as sock, tempfile.TemporaryFile(dir=runtime) as pixels:
-        wl = Wayland(sock)
-        compositor, shm, wm, seat = map(wl.bind, ("wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat"))
-        pool, normal, pending, surface, shell, top, pointer = (wl.new_id() for _ in range(7))
-        stride = WIDTH * 4
-        size = stride * HEIGHT
-        for color in (0x00236772, 0x00B76B21):  # XRGB8888: teal, then amber
-            pixels.write(struct.pack("=I", color) * (WIDTH * HEIGHT))
-        pixels.flush()
-        wl.send(shm, 0, pool, size * 2, fd=pixels.fileno())  # wl_shm.create_pool
-        for buf, offset in ((normal, 0), (pending, size)):
-            wl.send(pool, 0, buf, offset, WIDTH, HEIGHT, stride, 1)
-        wl.send(compositor, 0, surface)
-        wl.send(wm, 2, shell, surface)  # get_xdg_surface
-        wl.send(shell, 1, top)  # get_toplevel
-        wl.send(top, 2, tail=wl_string("Click to confirm close after request"))
-        wl.send(top, 3, tail=wl_string(CONFIRM))
-        wl.send(seat, 0, pointer)
-        wl.send(surface, 6)  # initial empty commit
-        sock.settimeout(75)
-        closing = False
-        while True:
-            obj, opcode, payload = wl.event()
-            if (obj, opcode) == (wm, 0):  # ping/pong
-                wl.send(wm, 3, *struct.unpack("=I", payload))
-            elif (obj, opcode) == (shell, 0):  # configure/ack_configure
-                wl.send(shell, 4, *struct.unpack("=I", payload))
-            elif (obj, opcode) == (top, 1):  # xdg_toplevel.close
-                closing = True
-                (runtime / "fixture-close-requested").touch()
-            elif closing and (obj, opcode) == (pointer, 3):
-                _, _, button, pressed = struct.unpack("=IIII", payload)
-                if button == 0x110 and not pressed:
-                    (runtime / "fixture-close-confirmed").touch()
-                    return
-            else:
-                continue
-            if (obj, opcode) in ((shell, 0), (top, 1)):
-                wl.send(surface, 1, pending if closing else normal, 0, 0)
-                wl.send(surface, 2, 0, 0, WIDTH, HEIGHT)
-                wl.send(surface, 6)
+class Surfaces:
+    def __init__(self, wl):
+        self.wl = wl
+        self.compositor = wl.bind("wl_compositor")
+        self.shm = wl.bind("wl_shm")
+        self.wm = wl.bind("xdg_wm_base")
+        wl.handlers[self.wm] = self.wm_event
+
+    def wm_event(self, opcode, payload):
+        if opcode == 0:  # xdg_wm_base.ping
+            self.wl.send(self.wm, 3, tail=payload)
+
+    def create(self):
+        surface = next(self.wl.ids)
+        self.wl.send(self.compositor, 0, surface)
+        return surface
+
+    def paint(self, surface, width, height, rgb):
+        require(len(rgb) == width * height * 3, "Invalid fixture pixel length")
+        stride = width * 4
+        size = stride * height
+        pixels = bytearray(size)
+        byteorder = (2, 1, 0) if sys.byteorder == "little" else (1, 2, 3)
+        for channel, offset in enumerate(byteorder):
+            pixels[offset::4] = rgb[channel::3]
+        pool, buffer = next(self.wl.ids), next(self.wl.ids)
+        with tempfile.TemporaryFile() as storage:
+            storage.write(pixels)
+            storage.flush()
+            self.wl.send(self.shm, 0, pool, size, fd=storage.fileno())
+        self.wl.send(pool, 0, buffer, 0, width, height, stride, 1)  # XRGB8888
+        self.wl.send(pool, 1)  # destroy pool; buffer retains storage
+        self.wl.send(surface, 1, buffer, 0, 0)
+        self.wl.send(surface, 2, 0, 0, width, height)
+        self.wl.send(surface, 6)
+        self.wl.handlers[buffer] = lambda *_: self.release_buffer(buffer)
+
+    def release_buffer(self, buffer):
+        self.wl.send(buffer, 0)  # wl_buffer.destroy after release
+        del self.wl.handlers[buffer]
 
 
-def ipc(path, kind, pid):
-    with connect(path, pid)[0] as stream:
-        stream.sendall(b"i3-ipc" + struct.pack("=II", 0, kind))
-        header = exact(stream, 14)
-        length, message_type = struct.unpack_from("=II", header, 6)
-        require(header.startswith(b"i3-ipc") and message_type == kind and length <= 4_194_304, "Invalid Sway reply")
-        return json.loads(exact(stream, length))
+class Toplevel:
+    def __init__(self, surfaces, name):
+        self.wl, self.surfaces = surfaces.wl, surfaces
+        self.name, self.app_id = f"Armada smoke {name}", f"test.armada.{name}"
+        self.surface = surfaces.create()
+        self.xdg, self.top = next(self.wl.ids), next(self.wl.ids)
+        self.requested = (0, 0)
+        self.configured = None
+        self.is_app = name == "app"
+        self.close_count = 0
+        self.wl.handlers[self.xdg] = self.ack_configure
+        self.wl.handlers[self.top] = self.toplevel_event
+        self.wl.send(surfaces.wm, 2, self.xdg, self.surface)  # get_xdg_surface
+        self.wl.send(self.xdg, 1, self.top)  # get_toplevel
+        self.wl.send(self.top, 2, tail=wl_string(self.name))
+        self.wl.send(self.top, 3, tail=wl_string(self.app_id))
+        self.wl.send(self.surface, 6)  # initial empty commit
+
+    def toplevel_event(self, opcode, payload):
+        if opcode == 0:
+            self.requested = struct.unpack_from("=ii", payload)
+        elif opcode == 1:
+            self.close_count += 1  # Ignore until the driver confirms close.
+
+    def ack_configure(self, opcode, payload):
+        if opcode != 0:
+            return
+        previous = self.configured
+        self.configured = self.requested
+        self.wl.send(self.xdg, 4, tail=payload)
+        if previous == self.configured:
+            return
+        width, height = self.configured
+        width, height = width or WIDTH, height or HEIGHT
+        require(0 < width <= WIDTH and 0 < height <= HEIGHT, f"Invalid {self.name} size: {width}x{height}")
+        pixels = APP_PIXELS if self.is_app and (width, height) == (WIDTH, CONTENT) else WHITE * (width * height)
+        self.surfaces.paint(self.surface, width, height, pixels)
+
+    def unmap(self):
+        self.wl.send(self.surface, 1, 0, 0, 0)
+        self.wl.send(self.surface, 6)
 
 
-def windows(node):
-    if node.get("pid"):
-        yield node
-    for child in node["nodes"] + node["floating_nodes"]:
-        yield from windows(child)
+class Bar:
+    def __init__(self, surfaces, layer_shell):
+        self.wl, self.surfaces = surfaces.wl, surfaces
+        self.surface = surfaces.create()
+        self.layer = next(self.wl.ids)
+        self.configured = None
+        self.wl.handlers[self.layer] = self.event
+        self.wl.send(layer_shell, 0, self.layer, self.surface, 0, 3, tail=wl_string("armada-session-bar"))
+        self.wl.send(self.layer, 0, BAR_WIDTH, STRIP)  # set_size
+        self.wl.send(self.layer, 1, 2 | 8)  # bottom | right
+        self.wl.send(self.layer, 2, 0xFFFFFFFF)  # exclusive zone -1
+        self.wl.send(self.surface, 6)
+        self.wl.until("bar configure", lambda: self.configured is not None)
+
+    def event(self, opcode, payload):
+        require(opcode == 0, "Gamescope closed the controls bar")
+        serial, width, height = struct.unpack("=III", payload)
+        self.wl.send(self.layer, 6, serial)
+        self.configured = (width, height)
+        require(self.configured == (BAR_WIDTH, STRIP), f"Wrong controls bar configure: {self.configured}")
+        self.surfaces.paint(self.surface, BAR_WIDTH, STRIP, GREEN * (BAR_WIDTH * STRIP))
+
+    def destroy(self):
+        self.wl.send(self.layer, 7)
+        self.wl.send(self.surface, 0)
 
 
-def one_output(path, pid):
-    active = [output for output in ipc(path, 3, pid) if output["active"]]
-    if len(active) != 1:
-        return None
-    output = active[0]
-    require(output["scale"] == 1 and (output["rect"]["width"], output["rect"]["height"]) == (WIDTH, HEIGHT),
-            f"Unexpected output geometry: {output}")
-    return output["name"]
+@dataclass(frozen=True)
+class Window:
+    id: int
+    pid: int
+    flags: int
+    app_id: str
+    title: str
 
 
-def wayland_in(runtime):
-    matches = [path for path in runtime.glob("wayland-*") if path.name[8:].isdigit() and path.is_socket()]
-    require(len(matches) <= 1, f"More than one Wayland socket in {runtime}")
-    return matches[0] if matches else None
+class Session:
+    def __init__(self, wl):
+        self.wl = wl
+        self.manager = wl.bind(MANAGER)
+        self.done = False
+        self.windows = {}
+        wl.handlers[self.manager] = self.event
 
+    def event(self, opcode, payload):
+        if opcode == 0:
+            id_, pid, flags = struct.unpack_from("=III", payload)
+            app_id, offset = read_string(payload, 12)
+            title, _ = read_string(payload, offset)
+            require(id_ != 0 and id_ not in self.windows, f"Bad or duplicate window ID: {id_}")
+            self.windows[id_] = Window(id_, pid, flags, app_id, title)
+        elif opcode == 1:
+            self.done = True
 
-class Panel:
-    def __init__(self, wayland, sway, pid, pointer, evidence):
-        self.sway, self.pid, self.pointer, self.evidence = sway, pid, pointer, evidence
-        self.env = dict(os.environ, WAYLAND_DISPLAY=str(wayland), XDG_RUNTIME_DIR=str(wayland.parent))
-        self.output = wait("one inner output", lambda: one_output(sway, pid))
+    def snapshot(self):
+        self.done = False
+        self.windows = {}
+        self.wl.send(self.manager, 1)  # list
+        self.wl.until("session window list", lambda: self.done)
+        return self.windows
 
-    def tree(self):
-        return ipc(self.sway, 4, self.pid)
+    def wait_for(self, label, predicate):
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            windows = self.snapshot()
+            if predicate(windows):
+                return windows
+            time.sleep(0.05)
+        raise RuntimeError(f"Timed out waiting for {label}; last window list: {self.windows}")
 
-    def find(self, *, title=None, app=None, window_id=None, focused=None):
-        for node in windows(self.tree()):
-            if ((title is None or node["name"] == title)
-                and (app is None or node["app_id"] == app)
-                and (window_id is None or node["id"] == window_id)
-                and (focused is None or node["focused"] == focused)):
-                return node
-        return None
+    def window(self, top):
+        windows = self.wait_for(top.name, lambda rows: any(w.app_id == top.app_id for w in rows.values()))
+        matches = [w for w in windows.values() if w.app_id == top.app_id]
+        require(len(matches) == 1, f"Multiple windows listed for {top.app_id}: {matches}")
+        window = matches[0]
+        require(window.pid == os.getpid() and window.title == top.name and not window.flags & 2,
+                f"Wrong window metadata: {window}")
+        return window.id
 
-    def shell(self, title):
-        wait(title, lambda: self.find(title=title, focused=True))
-        # The title can change before Iced commits the corresponding frame.
-        if title in (HOME_TITLE, OVERVIEW_TITLE):
-            color = bytes.fromhex("171719" if title == OVERVIEW_TITLE else "0b0b0c")
-            wait(f"painted {title}", lambda: self.crop("620,40 1x1") == color)
-        else:
-            time.sleep(0.45)  # finish the Apps sheet animation
-
-    def app(self, name, window_id=None):
-        def fullscreen():
-            node = self.find(app=name, window_id=window_id, focused=True)
-            if (node and node["fullscreen_mode"] == 1
-                and node["rect"] == {"x": 0, "y": 0, "width": WIDTH, "height": HEIGHT}):
-                return node
-            return None
-        window = wait(f"focused fullscreen {name} ({window_id=})", fullscreen, timeout=16)
-        time.sleep(0.3)  # allow the app/navigation layer to paint before clicking it
-        return window["id"]
-
-    def capture(self, *args):
-        return sp.check_output(["grim", *args], env=self.env, timeout=5)
-
-    def crop(self, area):
-        ppm = self.capture("-g", area, "-t", "ppm", "-")
-        header, sep, pixels = ppm.partition(b"\n255\n")
-        require(header.startswith(b"P6\n") and sep and pixels, "grim returned an invalid PPM")
-        return pixels
-
-    def shot(self, label):
-        self.pointer.move(20, 60)
-        time.sleep(0.35)  # allow Iced to dismiss tooltips before capture
-        path = self.evidence / label
-        png = self.capture("-o", self.output, "-")
-        require(png[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack_from(">II", png, 16) == (WIDTH, HEIGHT),
-                "grim did not capture the native bottom resolution")
-        path.with_suffix(".png").write_bytes(png)
-        path.with_suffix(".json").write_text(json.dumps(self.tree(), indent=2) + "\n")
-        print(label, flush=True)
-
-    def click(self, point):
-        self.pointer.click(*point)
-
-    def launcher(self, point):
-        self.shell(HOME_TITLE)
-        self.click((1178, 1015))
-        self.shell(APPS_TITLE)
-        self.click(point)
-
-
-def walkthrough(panel, runtime):
-    panel.shell(HOME_TITLE)
-    empty_dock = panel.crop(DOCK_CROP)
-    panel.launcher((190, 325))
-    dolphin = panel.app(DOLPHIN)
-    panel.shot("01-dolphin-fullscreen")
-    panel.click(HOME_BAR)
-    panel.shell(HOME_TITLE)
-    def populated_dock():
-        current = panel.crop(DOCK_CROP)
-        return current if current != empty_dock else None
-
-    dolphin_dock = wait("Dolphin in Home dock", populated_dock)
-    panel.shot("02-home-dock")
-    panel.click((1180, 540))
-    panel.app(DOLPHIN, dolphin)
-    panel.shot("03-dolphin-resumed")
-    panel.click(HOME_BAR)
-    panel.launcher((478, 325))
-    konsole = panel.app(KONSOLE)
-    panel.shot("04-konsole-fullscreen")
-    panel.click(OVERVIEW_BAR)
-    panel.shell(OVERVIEW_TITLE)
-    panel.shot("05-overview-konsole")
-    arrow_chip = bytes.fromhex("29292d")
-    wait("Overview exposes a previous card", lambda: panel.crop("72,430 1x1") == arrow_chip)
-    panel.click((72, 464))
-    wait("Overview exposes a next card", lambda: panel.crop("1168,430 1x1") == arrow_chip)
-    panel.shot("06-overview-dolphin")
-    panel.click((620, 520))  # resume selected card
-    panel.app(DOLPHIN, dolphin)
-    panel.click(HOME_BAR)
-    panel.shell(HOME_TITLE)
-    panel.click((1180, 605))  # second dock entry
-    panel.app(KONSOLE, konsole)
-    panel.click(OVERVIEW_BAR)
-    panel.shell(OVERVIEW_TITLE)
-    panel.click(OVERVIEW_CLOSE)
-    wait("Konsole closed", lambda: not panel.find(window_id=konsole))
-    panel.shell(OVERVIEW_TITLE)
-    panel.shot("07-konsole-closed")
-    panel.click(OVERVIEW_HOME)
-    panel.launcher((768, 325))
-    confirmation = panel.app(CONFIRM)
-    panel.click(OVERVIEW_BAR)
-    panel.shell(OVERVIEW_TITLE)
-    panel.click(OVERVIEW_CLOSE)
-    wait("fixture received xdg_toplevel.close", (runtime / "fixture-close-requested").exists)
-    panel.app(CONFIRM, confirmation)
-    panel.shot("08-close-awaits-confirmation")
-    panel.click(HOME_BAR)
-    panel.shell(HOME_TITLE)
-    require(panel.find(window_id=confirmation), "Close removed the live fixture window")
-    panel.shot("09-dock-retains-unclosed-window")
-    panel.click((1180, 605))
-    panel.app(CONFIRM, confirmation)  # same window, not a relaunch
-    panel.click((620, 540))
-    wait("fixture accepted close", (runtime / "fixture-close-confirmed").exists)
-    wait("confirmed window unmapped", lambda: not panel.find(window_id=confirmation))
-    panel.shell(HOME_TITLE)
-    wait("only Dolphin remains in the dock", lambda: panel.crop(DOCK_CROP) == dolphin_dock)
-    panel.shot("10-dock-after-confirmation")
-    panel.click((1180, 540))
-    panel.app(DOLPHIN, dolphin)
-    panel.click(HOME_BAR)
-    panel.launcher((478, 325))
-    relaunched = panel.app(KONSOLE)
-    require(relaunched != konsole and panel.find(window_id=dolphin), "Close all requires two live windows")
-    panel.click(OVERVIEW_BAR)
-    panel.shell(OVERVIEW_TITLE)
-    panel.shot("11-overview-before-close-all")
-    panel.click((620, 892))  # Close all
-    wait("Dolphin and Konsole closed", lambda: not panel.find(app=DOLPHIN) and not panel.find(app=KONSOLE))
-    panel.shell(HOME_TITLE)
-    wait("dock cleared", lambda: panel.crop(DOCK_CROP) == empty_dock)
-    panel.shot("12-home-empty")
-
-
-def start(stack, evidence, log, command, env):
-    out = stack.enter_context((evidence / log).open("wb"))
-    child = sp.Popen(command, env=env, stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
-
-    def stop():
-        if child.poll() is None:
-            child.terminate()
-            try:
-                child.wait(timeout=4)
-            except sp.TimeoutExpired:
-                child.kill()
-                child.wait()
-
-    stack.callback(stop)
-    return child
-
-
-def desktop_catalog(runtime):
-    path = Path(os.environ["XDG_DATA_HOME"]) / "applications"
-    path.mkdir(parents=True)
-    programs = {
-        DOLPHIN: ("Dolphin", "/usr/bin/dolphin " + str(Path.home()), "system-file-manager"),
-        KONSOLE: ("Konsole", "/usr/bin/konsole --separate -e /usr/bin/bash --noprofile --norc", "utilities-terminal"),
-        CONFIRM: ("Persistence fixture", f'{sys.executable} -B "{SCRIPT}" --close-fixture', "dialog-warning"),
-    }
-    for app_id, (name, command, icon) in programs.items():
-        (path / f"{app_id}.desktop").write_text(
-            f"[Desktop Entry]\nType=Application\nName={name}\nExec={command}\nIcon={icon}\nCategories=Utility;\n"
-        )
-    # Provide system MIME and icon data without adding system desktop entries.
-    system_data = Path(os.environ["XDG_DATA_DIRS"])
-    for name in ("icons", "mime"):
-        if Path(f"/usr/share/{name}").is_dir():
-            (system_data / name).symlink_to(f"/usr/share/{name}", target_is_directory=True)
-    (runtime / "armada-view-feed").write_text("output=on\nsystem=awake\n")
-    (runtime / "selection").write_text("appid=0\n")
-
-
-def staged(runtime, evidence, binary):
-    require(runtime == private_runtime(), "Runtime argument does not match XDG_RUNTIME_DIR")
-    require(not any(key in os.environ for key in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK")),
-            "Staging inherited a display")
-    desktop_catalog(runtime)
-    config = runtime / "outer.conf"
-    config.write_text("xwayland disable\ndefault_border none\noutput * mode --custom 1240x1080 scale 1\n")
-    outer_ipc = runtime / "outer-ipc"
-    with ExitStack() as stack:
-        outer = start(stack, evidence, "outer.log", ["sway", "-c", str(config)],
-                      dict(os.environ, SWAYSOCK=str(outer_ipc), WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1"))
-        wait("one headless output (see outer.log)", lambda: one_output(outer_ipc, outer.pid))
-        bottom = wait("headless Wayland socket", lambda: wayland_in(runtime))
-        with connect(bottom, outer.pid)[0]:
-            pass
-        (runtime / ALIAS).symlink_to(bottom.name)
-        (runtime / "armada-bottom-env").write_text(f"WAYLAND_DISPLAY={ALIAS}\nGAMESCOPE_WAYLAND_DISPLAY={ALIAS}\n")
-        armada_env = dict(os.environ, WAYLAND_DISPLAY=ALIAS)
-        if armada_env.pop("VERIFY_TRACE_WAYLAND", None):
-            armada_env["WAYLAND_DEBUG"] = "1"
-        armada = start(stack, evidence, "armada.log", [str(binary)], armada_env)
-
-        def nested():
-            require(armada.poll() is None, f"Armada View exited {armada.returncode}; see armada.log")
-            for path in runtime.glob("av-*/ipc"):
-                wayland = wayland_in(path.parent)
-                if wayland:
-                    sock, peer = connect(path)
-                    sock.close()
-                    status = Path(f"/proc/{peer}/status").read_text().splitlines()
-                    require(any(line.startswith("PPid:") and line.split()[1] == str(armada.pid) for line in status),
-                            "Nested compositor is not a child of the test Armada process")
-                    return wayland, path, peer
-            return None
-
-        wayland, sway, pid = wait("Armada's nested Sway (see armada.log)", nested)
-        sock = stack.enter_context(connect(wayland, pid)[0])
-        panel = Panel(wayland, sway, pid, Pointer(sock), evidence)
+    def present(self, id_, top, inset):
+        self.wl.send(self.manager, 2, id_, inset)
+        expected = (WIDTH, HEIGHT - inset)
         try:
-            walkthrough(panel, runtime)
-        except Exception:
-            with suppress(Exception):
-                panel.shot("failure")
-            raise
-    print("App-session verification passed.", flush=True)
+            self.wait_for(f"{top.name} focused with xdg_toplevel extent {expected}",
+                          lambda rows: id_ in rows and rows[id_].flags & 1 and top.configured == expected)
+        except RuntimeError as error:
+            raise RuntimeError(f"{error}; last xdg_toplevel configure: {top.configured}") from None
+        print(f"{top.name}: focused; xdg_toplevel configure {expected}; inset {inset}", flush=True)
 
 
-def stage(binary, tools, trace_wayland):
-    require(os.getuid() != 0, "Do not run as root")
-    binary = binary.resolve(strict=True)
-    require(os.access(binary, os.X_OK), f"Not executable: {binary}")
-    real_runtime = Path(f"/run/user/{os.getuid()}")
-    manager_env = {"PATH": "/usr/bin:/bin", "XDG_RUNTIME_DIR": str(real_runtime), "LC_ALL": "C"}
-    for mode in ("--user", "--system"):
-        service = sp.run(["/usr/bin/systemctl", mode, "show", "--property=LoadState", "--value", SERVICE],
-                         capture_output=True, text=True, env=manager_env, timeout=10)
-        require(service.returncode == 0 and service.stdout.strip() == "not-found",
-                f"Refusing to stage: {mode} {SERVICE} is not verified absent ({service.stdout}{service.stderr})")
-    for production in (real_runtime / ALIAS, real_runtime / "armada-bottom-env", Path("/usr/libexec/armada/device-env")):
-        require(not os.path.lexists(production), f"Refusing to stage on an Armada host: {production}")
-    path = "/usr/bin:/bin"
-    if tools:
-        tools = tools.resolve(strict=True)
-        path = f"{tools / 'bin'}:{path}"
-    for tool in ("sway", "grim", "dolphin", "konsole", "dbus-run-session"):
-        require(shutil.which(tool, path=path), f"{tool} is missing (use --tools for extracted Sway and grim)")
-    evidence_base = ROOT / "target/verify-evidence"
+# Permit screenshot color rounding near 0 and 255, but not mixed/blurred pixels.
+SNAP_COLORS = bytes(0 if value <= 24 else 255 if value >= 231 else 127 for value in range(256))
+
+
+def check_frame(wl, screenshot, evidence, label, expected):
+    taken = None
+
+    def event(opcode, payload):
+        nonlocal taken
+        if opcode == 2:  # gamescope_control.screenshot_taken
+            taken, _ = read_string(payload)
+
+    wl.handlers[screenshot] = event
+    for attempt in range(1, 7):
+        path = evidence / f"{label}-{attempt}.png"
+        wl.send(screenshot, 2, tail=wl_string(str(path)) + struct.pack("=II", 3, 0))  # full_composition
+        wl.until(f"Gamescope screenshot {path.name}", lambda: taken == str(path))
+        with path.open("rb") as image:
+            header = image.read(24)
+        require(header[:8] == b"\x89PNG\r\n\x1a\n" and struct.unpack_from(">II", header, 16) == (WIDTH, HEIGHT),
+                f"Wrong screenshot dimensions: {path}")
+        rgb = sp.check_output(["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+                               "-f", "rawvideo", "-pix_fmt", "rgb24", "-threads", "1", "-"], timeout=TIMEOUT)
+        require(len(rgb) == len(expected), f"Wrong decoded screenshot length: {path}")
+        if rgb.translate(SNAP_COLORS) == expected:
+            print(f"Verified frame: {path.name}", flush=True)
+            return
+        time.sleep(0.15)  # Wayland configure/focus can precede presentation by a frame.
+    mismatch = next(i for i, value in enumerate(rgb.translate(SNAP_COLORS)) if value != expected[i]) // 3
+    pixel = slice(mismatch * 3, mismatch * 3 + 3)
+    raise RuntimeError(f"Unexpected pixel at ({mismatch % WIDTH}, {mismatch // WIDTH}) in {path}: "
+                       f"got #{rgb[pixel].hex()}, expected #{expected[pixel].hex()}")
+
+
+@contextmanager
+def private_gamescope(gamescope, evidence, opted_in):
+    mode = "opted-in" if opted_in else "opted-out"
+    log = evidence / f"gamescope-{mode}.log"
+    with tempfile.TemporaryDirectory(prefix="armada-gs-", dir="/tmp") as tmp, log.open("wb") as out:
+        base = Path(tmp)
+        runtime, home = base / "run", base / "home"
+        runtime.mkdir(mode=0o700)
+        home.mkdir(mode=0o700)
+        env = {key: os.environ[key] for key in ("PATH", "LD_LIBRARY_PATH", "VK_DRIVER_FILES", "VK_ICD_FILENAMES")
+               if key in os.environ}
+        env.update(HOME=str(home), XDG_RUNTIME_DIR=str(runtime))
+        if opted_in:
+            env["ARMADA_GAMESCOPE_APP_SESSIONS"] = "1"
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as ready:
+            try:
+                child = sp.Popen([str(gamescope), "--backend", "headless", "--expose-wayland",
+                                  "-W", str(WIDTH), "-H", str(HEIGHT), "--hide-cursor-delay", "0",
+                                  "--ready-fd", f"/proc/self/fd/{write}"],
+                                 env=env, cwd=home, pass_fds=(write,), start_new_session=True,
+                                 stdin=sp.DEVNULL, stdout=out, stderr=sp.STDOUT)
+            finally:
+                os.close(write)
+            try:
+                require(select.select([ready], [], [], TIMEOUT)[0], f"Gamescope {mode} not ready; see {log}")
+                fields = os.read(ready.fileno(), 256).decode().split()
+                require(len(fields) == 2, f"Gamescope {mode} did not start; see {log}")
+                _, display = fields
+                path = runtime / display
+                require(path.parent == runtime and display.startswith("gamescope-") and not path.is_symlink()
+                        and path.is_socket(), f"Unexpected Gamescope socket: {path}")
+                with socket.socket(socket.AF_UNIX) as stream:
+                    stream.settimeout(TIMEOUT)
+                    stream.connect(str(path))
+                    pid, uid, _ = struct.unpack("=iII", stream.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                    require((pid, uid) == (child.pid, os.getuid()), f"Unexpected peer at {path}: {pid}/{uid}")
+                    yield Wayland(stream)
+            finally:
+                with suppress(ProcessLookupError):
+                    os.killpg(child.pid, signal.SIGTERM)
+                try:
+                    child.wait(timeout=4)
+                except sp.TimeoutExpired:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    child.wait()
+
+
+def smoke(gamescope, evidence_base):
+    require(os.getuid() != 0, "Run without sudo")
+    gamescope = gamescope.resolve(strict=True)
+    require(gamescope.is_file() and os.access(gamescope, os.X_OK), f"Not executable: {gamescope}")
+    require(shutil.which("ffmpeg"), "ffmpeg is required to decode Gamescope screenshots")
     evidence_base.mkdir(parents=True, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix="app-sessions-", dir=evidence_base))
+    evidence = Path(tempfile.mkdtemp(prefix="gamescope-app-sessions-", dir=evidence_base.resolve()))
     print(f"Evidence: {evidence}", flush=True)
-    with tempfile.TemporaryDirectory(prefix="av-sess-", dir="/tmp") as scratch:
-        runtime = Path(scratch)
-        dirs = {"HOME": "home", "XDG_CONFIG_HOME": "config", "XDG_DATA_HOME": "data",
-                "XDG_DATA_DIRS": "system-data", "XDG_CONFIG_DIRS": "system-config",
-                "XDG_CACHE_HOME": "cache", "XDG_STATE_HOME": "state", "TMPDIR": "tmp",
-                "ARMADA_VIEW_STEAM_ROOT": "steam"}
-        for dest in dirs.values():
-            (runtime / dest).mkdir(mode=0o700)
-        env = dict(
-            {key: str(runtime / dest) for key, dest in dirs.items()},
-            PATH=path, LANG="C.UTF-8", XDG_RUNTIME_DIR=scratch, XDG_SESSION_TYPE="wayland",
-            XDG_CURRENT_DESKTOP="KDE", QT_QPA_PLATFORM="wayland", QT_STYLE_OVERRIDE="Fusion",
-            WLR_RENDERER="pixman", ICED_BACKEND="tiny-skia", FLATPAK_SYSTEM_DIR=str(runtime / "flatpak"),
-            ARMADA_VIEW_DEVICE_PROFILE=("ARMADA_DEVICE_ID=ayn-thor\nARMADA_DEVICE_NAME='AYN Thor'\n"
-                                        "ARMADA_SECONDARY_CONNECTOR=DSI-1\n"
-                                        "ARMADA_SECONDARY_TOUCHSCREEN=bottom_touchscreen\nARMADA_PANEL_ORIENTATION=right\n"),
-            ARMADA_VIEW_SELECTION=str(runtime / "selection"), ARMADA_VIEW_AMBIENT_SECONDS="600",
-            ARMADA_VIEW_CONTROL_SOCKET=str(runtime / "no-control.sock"),
-        )
-        if tools:
-            env["LD_LIBRARY_PATH"] = str(tools / "lib64")
-        if trace_wayland:
-            env["VERIFY_TRACE_WAYLAND"] = "1"
-        # StartTransientUnit rejects an existing unit even if it appears after the
-        # LoadState check. No cleanup command addresses the unit by name.
-        command = ["/usr/bin/systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet",
-                   "--expand-environment=no", f"--unit={SERVICE}", "--property=Type=exec",
-                   "--property=RuntimeMaxSec=180s",
-                   "--property=KillMode=control-group", "--property=UMask=0077", "--",
-                   "/usr/bin/env", "-i", *(f"{key}={value}" for key, value in env.items()),
-                   sys.executable, "-B", str(SCRIPT), "--staged", scratch, str(evidence), str(binary)]
-        return sp.call(command, env=manager_env, stdin=sp.DEVNULL)
+    with private_gamescope(gamescope, evidence, opted_in=False) as wl:
+        require("xdg_wm_base" in wl.globals, "Opted-out Gamescope does not expose XDG clients")
+        require(MANAGER not in wl.globals, "Session control is exposed without the opt-in")
+        print("Opted-out Gamescope does not advertise the session manager.", flush=True)
+
+    with private_gamescope(gamescope, evidence, opted_in=True) as wl:
+        require(wl.globals.get(MANAGER, (None, 0))[1] == 1, "Expected the opt-in session manager at v1")
+        session = Session(wl)
+        surfaces = Surfaces(wl)
+        layer_shell = wl.bind("zwlr_layer_shell_v1")
+        screenshot = wl.bind("gamescope_control", 3)
+        shell, app = Toplevel(surfaces, "shell"), Toplevel(surfaces, "app")
+        shell_id, app_id = session.window(shell), session.window(app)
+        app_frame = APP_PIXELS + (bytes((WIDTH - BAR_WIDTH) * 3) + GREEN * BAR_WIDTH) * STRIP
+
+        session.present(app_id, app, STRIP)
+        bar = Bar(surfaces, layer_shell)
+        check_frame(wl, screenshot, evidence, "01-app", app_frame)
+
+        bar.destroy()
+        session.present(shell_id, shell, 0)
+        check_frame(wl, screenshot, evidence, "02-shell", WHITE * (WIDTH * HEIGHT))
+
+        session.present(app_id, app, STRIP)
+        Bar(surfaces, layer_shell)
+        check_frame(wl, screenshot, evidence, "03-resumed-app", app_frame)
+
+        wl.send(session.manager, 3, app_id)  # close
+        wl.until("app xdg_toplevel.close", lambda: app.close_count > 0)
+        still_mapped = session.snapshot()
+        require(app_id in still_mapped and shell_id in still_mapped and shell.close_count == 0 and app.close_count == 1,
+                f"Close did not leave both windows mapped with only the app notified: {still_mapped}")
+        check_frame(wl, screenshot, evidence, "04-awaiting-close-confirmation", app_frame)
+        app.unmap()
+        session.wait_for("app to unmap after accepting close", lambda rows: app_id not in rows and shell_id in rows)
+        wl.send(session.manager, 0)  # destroy
+        wl.sync()
+    print("Private Gamescope app-session smoke passed.", flush=True)
 
 
 def main():
-    if sys.argv[1:] == ["--close-fixture"]:
-        confirmation_fixture()
-        return 0
-    if len(sys.argv) == 5 and sys.argv[1] == "--staged":
-        staged(*map(Path, sys.argv[2:]))
-        return 0
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", default=ROOT / "target/debug/armada-view", type=Path)
-    parser.add_argument("--tools", type=Path, help="prefix with bin/sway, bin/grim and lib64; otherwise use system tools")
-    parser.add_argument("--trace-wayland", action="store_true", help="record Wayland traffic in armada.log")
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("patch-check", help="check both patches against the exact prepared Gamescope source")
+    check.add_argument("--source", type=Path, required=True,
+                       help="OGC 4246b87f Gamescope tree with Armada 7c40e676 patches through 0034")
+    check.add_argument("--patch-dir", type=Path, required=True,
+                       help="Armada checkout's packages/gamescope/patches directory")
+    run = commands.add_parser("smoke", help="run the native Wayland protocol and pixel checks")
+    run.add_argument("--gamescope", type=Path, required=True, help="Gamescope executable built with both patches")
+    run.add_argument("--evidence-dir", type=Path, default=ROOT / "target/verify-evidence")
     args = parser.parse_args()
-    return stage(args.binary, args.tools, args.trace_wayland)
+    if args.command == "patch-check":
+        patch_check(args.source.resolve(strict=True), args.patch_dir.resolve(strict=True))
+    else:
+        smoke(args.gamescope, args.evidence_dir)
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        main()
     except (OSError, RuntimeError, sp.SubprocessError) as error:
         sys.exit(f"App-session verification failed: {error}")

@@ -44,26 +44,19 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
-    let host = session_host();
-    let (window_size, session_connection) = match &host {
-        Ok((host, (width, height))) => {
-            let connection = host.connection();
-            // Set the display before Iced starts threads.
-            std::env::set_var("WAYLAND_DISPLAY", connection.wayland());
-            std::env::set_var("DISABLE_GAMESCOPE_WSI", "1");
-            std::env::remove_var("DISPLAY");
-            std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY");
-            (
-                Size::new(*width as f32, *height as f32),
-                Ok((connection, *width)),
-            )
-        }
+    let (_socket, window_size, session_connection) = match session_host() {
+        Ok((socket, output, connection)) => (
+            Some(socket),
+            output.logical,
+            Ok((connection, output.pixels)),
+        ),
         Err(reason) => (
+            None,
             display::output_size()
                 .map_or(Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT), |size| {
                     size.logical
                 }),
-            Err(*reason),
+            Err(reason),
         ),
     };
     iced::application(Shell::title, Shell::update, Shell::view)
@@ -78,19 +71,23 @@ fn main() -> iced::Result {
         .run_with(move || Shell::boot(window_size, session_connection))
 }
 
-fn session_host() -> Result<(session_host::Host, (u32, u32)), apps::launch::Failure> {
+fn session_host() -> Result<
+    (
+        apps::launch::LaunchSocket,
+        display::OutputSize,
+        session_host::Connection,
+    ),
+    apps::launch::Failure,
+> {
     use apps::launch::{BottomDisplay, Failure};
     let bottom = BottomDisplay::for_shell().ok_or(Failure::NoBottom)?;
-    let pinned = bottom.pin().ok_or(Failure::NoBottom)?;
-    let pixels = display::output_size_on(pinned.path())
-        .ok_or(Failure::NoCompositor)?
-        .pixels;
-    let host =
-        session_host::Host::start(bottom.runtime(), pinned.path(), pixels).map_err(|err| {
-            eprintln!("armada-view: starting app session compositor: {err}");
-            Failure::NoCompositor
-        })?;
-    Ok((host, pixels))
+    let socket = bottom.pin().ok_or(Failure::NoBottom)?;
+    let output = display::output_size_on(socket.path()).ok_or(Failure::NoSessions)?;
+    let connection = session_host::Connection::connect(socket.path()).map_err(|err| {
+        eprintln!("armada-view: connecting to Gamescope app sessions: {err}");
+        Failure::NoSessions
+    })?;
+    Ok((socket, output, connection))
 }
 
 struct Shell {
@@ -142,7 +139,7 @@ struct LibraryFrame {
 impl Shell {
     fn boot(
         window_size: iced::Size,
-        sessions: Result<(session_host::Connection, u32), apps::launch::Failure>,
+        sessions: Result<(session_host::Connection, (u32, u32)), apps::launch::Failure>,
     ) -> (Self, Task<Message>) {
         let settings_path = Settings::path();
         let (settings, settings_error) = match settings_path.as_deref().map(Settings::load) {
@@ -165,10 +162,10 @@ impl Shell {
             navigation: Navigation::default(),
             motion: Motion::default(),
             apps: apps::Apps::default(),
-            sessions: sessions.and_then(|(wm, width)| {
-                session::Sessions::start(wm, width).map_err(|err| {
+            sessions: sessions.and_then(|(wm, pixels)| {
+                session::Sessions::start(wm, pixels).map_err(|err| {
                     eprintln!("armada-view: setting up app navigation: {err}");
-                    apps::launch::Failure::NoCompositor
+                    apps::launch::Failure::NoSessions
                 })
             }),
             session_frame: session::Frame::default(),

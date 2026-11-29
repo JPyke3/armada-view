@@ -55,11 +55,11 @@ enum Request {
 }
 
 impl Sessions {
-    pub(super) fn start(wm: Connection, panel_width: u32) -> io::Result<Self> {
+    pub(super) fn start(wm: Connection, pixels: (u32, u32)) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
         let (outgoing, events) = mpsc::channel();
         let from_bar = requests.clone();
-        let bar = Bar::start(wm.wayland(), panel_width, move |action| {
+        let bar = Bar::start(wm.wayland(), pixels, move |action| {
             let action = match action {
                 session_bar::Action::Home => Action::Home,
                 session_bar::Action::Overview => Action::ToggleOverview,
@@ -75,7 +75,7 @@ impl Sessions {
     pub(super) fn launch(&self, desktop_id: String) -> Result<(), Failure> {
         self.requests
             .send(Request::Launch(desktop_id))
-            .map_err(|_| Failure::NoCompositor)
+            .map_err(|_| Failure::NoSessions)
     }
 
     pub(super) fn action(&self, action: Action) {
@@ -100,14 +100,14 @@ impl Drop for Sessions {
 #[derive(Clone, Copy)]
 struct Toplevel {
     id: u64,
-    fullscreen: bool,
+    floating: bool,
 }
 
 impl From<&Window> for Toplevel {
     fn from(window: &Window) -> Self {
         Self {
             id: window.id,
-            fullscreen: !window.floating,
+            floating: window.floating,
         }
     }
 }
@@ -186,7 +186,12 @@ impl Worker {
                 eprintln!("armada-view: managing app sessions: {error}");
                 if matches!(
                     error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::ConnectionRefused
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::ConnectionAborted
+                        | io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::UnexpectedEof
                 ) {
                     if let Some(starting) = self.starting.take() {
                         self.report(starting.desktop_id, Err(Failure::Launcher));
@@ -259,12 +264,13 @@ impl Worker {
 
     fn refresh(&mut self) -> io::Result<()> {
         let windows = self.wm.windows()?;
-        self.shell = windows
+        let shell = windows
             .iter()
             .find(|w| w.pid == process::id())
             .map(|w| w.id);
+        let mut refocus = shell != self.shell && !matches!(self.mode, Mode::App(_));
+        self.shell = shell;
         let mut changed = false;
-        let mut unexpected_focus = false;
         for session in &mut self.sessions {
             let was = session.windows.len();
             session
@@ -276,8 +282,14 @@ impl Worker {
                 .iter()
                 .any(|window| window.id == session.front.id)
             {
-                if let Some(&window) = session.windows.first() {
+                if let Some(&window) = session
+                    .windows
+                    .iter()
+                    .find(|w| !w.floating)
+                    .or_else(|| session.windows.first())
+                {
                     session.front = window;
+                    refocus |= self.mode == Mode::App(session.app.id);
                 }
             }
         }
@@ -300,17 +312,12 @@ impl Worker {
             }
             let token = self.owner_token(window.pid).unwrap_or_default();
             if let Some(session) = self.sessions.iter_mut().find(|s| s.token == token) {
-                if let Err(err) = self.wm.place(window, session.app.id, toplevel.fullscreen) {
-                    eprintln!("armada-view: placing app window {}: {err}", window.id);
-                    continue;
-                }
                 session.windows.push(toplevel);
-                if window.focused {
-                    if self.mode == Mode::App(session.app.id) {
-                        session.front = toplevel;
-                    } else {
-                        unexpected_focus = true;
-                    }
+                if self.mode == Mode::App(session.app.id) && (window.focused || toplevel.floating) {
+                    session.front = toplevel;
+                    refocus = true;
+                } else {
+                    refocus |= window.focused;
                 }
             } else if let Some(start) = self
                 .starting
@@ -318,10 +325,6 @@ impl Worker {
                 .chain(&self.late)
                 .find(|start| start.token == token)
             {
-                if let Err(err) = self.wm.place(window, start.id, toplevel.fullscreen) {
-                    eprintln!("armada-view: placing first app window {}: {err}", window.id);
-                    continue;
-                }
                 let requested = self
                     .starting
                     .as_ref()
@@ -350,12 +353,11 @@ impl Worker {
                 if requested {
                     started = Some((start.id, start.desktop_id));
                 } else {
-                    unexpected_focus |= window.focused;
+                    refocus |= window.focused;
                 }
                 changed = true;
-            } else if window.session != Some(0) {
-                let _ = self.wm.place(window, 0, false);
-                unexpected_focus |= window.focused;
+            } else {
+                refocus |= window.focused;
             }
         }
 
@@ -376,7 +378,7 @@ impl Worker {
         let wanted = self.advance_close(&windows)?.unwrap_or_else(|| {
             mode_with_live_apps(self.mode, self.sessions.iter().map(|s| s.app.id))
         });
-        if wanted != self.mode || unexpected_focus {
+        if wanted != self.mode || refocus {
             self.show(wanted)?;
         } else if changed {
             self.publish();
@@ -500,22 +502,23 @@ impl Worker {
                 });
                 if focused_in_app {
                     if let Ok(png) = self.wm.capture() {
+                        let preview = app_preview(&png, self.bar.height());
                         if let Some(session) = self.sessions.iter_mut().find(|s| s.app.id == old) {
-                            session.app.preview = Some(image::Handle::from_bytes(png));
+                            session.app.preview = preview;
                         }
                     }
                 }
             }
         }
-        let target = match mode {
-            Mode::App(id) => self.find(id).map(|session| session.front),
-            Mode::Home | Mode::Overview(_) => self.shell.map(|id| Toplevel {
-                id,
-                fullscreen: true,
-            }),
+        let (target, reserved_bottom) = match mode {
+            Mode::App(id) => (
+                self.find(id).map(|session| session.front.id),
+                self.bar.height(),
+            ),
+            Mode::Home | Mode::Overview(_) => (self.shell, 0),
         };
         if let Some(window) = target {
-            if let Err(err) = self.wm.focus(window.id, window.fullscreen) {
+            if let Err(err) = self.wm.present(window, reserved_bottom) {
                 self.bar
                     .set_visible(self.presenting && matches!(self.mode, Mode::App(_)));
                 return Err(err);
@@ -581,6 +584,23 @@ impl Worker {
             .first()
             .map_or(Mode::Home, |s| Mode::Overview(s.app.id))
     }
+}
+
+fn app_preview(png: &[u8], strip: u32) -> Option<image::Handle> {
+    let frame = ::image::load_from_memory_with_format(png, ::image::ImageFormat::Png).ok()?;
+    let height = frame
+        .height()
+        .checked_sub(strip)
+        .filter(|&height| height > 0)?;
+    let preview = frame
+        .crop_imm(0, 0, frame.width(), height)
+        .thumbnail(480, 420)
+        .into_rgba8();
+    Some(image::Handle::from_rgba(
+        preview.width(),
+        preview.height(),
+        preview.into_raw(),
+    ))
 }
 
 fn mode_with_live_apps(mode: Mode, mut ids: impl Iterator<Item = u64>) -> Mode {

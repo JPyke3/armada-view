@@ -1,40 +1,51 @@
-use serde::{de::DeserializeOwned, Deserialize};
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::raw::{c_int, c_uint, c_ushort};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, OpenOptionsExt};
-use std::os::unix::net::{SocketAddr, UnixStream};
+use rustix::event::{poll, PollFd, PollFlags, Timespec};
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+use std::cell::RefCell;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read};
+use std::os::unix::{fs::DirBuilderExt, net::UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+use wayland_client::backend::{InvalidId, WaylandError};
+use wayland_client::protocol::{wl_callback, wl_registry};
+use wayland_client::{
+    Connection as Wayland, Dispatch, DispatchError, EventQueue, Proxy, QueueHandle, WEnum,
+};
 
-const STARTUP_TIMEOUT: Duration = Duration::from_secs(3);
-const IPC_TIMEOUT: Duration = Duration::from_millis(500);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1);
-const RETRY_INTERVAL: Duration = Duration::from_millis(20);
-const MAX_REPLY: usize = 4 * 1024 * 1024;
-const MAX_CAPTURE: u64 = 32 * 1024 * 1024;
-const MAGIC: &[u8; 6] = b"i3-ipc";
-const RUN_COMMAND: u32 = 0;
-const GET_OUTPUTS: u32 = 3;
-const GET_TREE: u32 = 4;
-static NEXT_NAME: AtomicU64 = AtomicU64::new(0);
+macro_rules! protocol {
+    ($name:ident, $xml:literal) => {
+        #[allow(dead_code, unused_imports)]
+        mod $name {
+            use wayland_client;
 
-pub(crate) struct Host {
-    _sway: RunningChild,
-    _runtime: RuntimeDir,
-    connection: Connection,
+            mod __interfaces {
+                use wayland_client::backend as wayland_backend;
+                wayland_scanner::generate_interfaces!($xml);
+            }
+            use self::__interfaces::*;
+            wayland_scanner::generate_client_code!($xml);
+        }
+    };
 }
 
-#[derive(Clone, Debug)]
+protocol!(armada, "protocol/armada-session-manager-v1.xml");
+protocol!(gamescope, "protocol/gamescope-control-v3.xml");
+
+use armada::armada_session_manager_v1::{ArmadaSessionManagerV1, Event as SessionEvent, Request};
+use gamescope::gamescope_control::{Event as ControlEvent, GamescopeControl, ScreenshotType};
+
+const IPC_TIMEOUT: Duration = Duration::from_millis(500);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_SNAPSHOT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CAPTURE_BYTES: u64 = 32 * 1024 * 1024;
+
 pub(crate) struct Connection {
-    ipc: PathBuf,
     wayland: PathBuf,
-    output: String,
+    manager: ArmadaSessionManagerV1,
+    control: Option<GamescopeControl>,
+    client: RefCell<Client>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -43,402 +54,345 @@ pub(crate) struct Window {
     pub pid: u32,
     pub focused: bool,
     pub floating: bool,
-    pub session: Option<u64>,
     pub app_id: String,
     pub title: String,
 }
 
-impl Host {
-    pub(crate) fn start(
-        runtime: &Path,
-        parent_socket: &Path,
-        dimensions: (u32, u32),
-    ) -> io::Result<Self> {
-        let (width, height) = dimensions;
-        if !runtime.is_absolute()
-            || !parent_socket.is_absolute()
-            || width == 0
-            || height == 0
-            || width > i32::MAX as u32
-            || height > i32::MAX as u32
-        {
+impl Connection {
+    pub(crate) fn connect(wayland: &Path) -> io::Result<Self> {
+        if !wayland.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "nested Sway requires absolute runtime and parent socket paths and a valid mode",
+                "the verified Gamescope socket path must be absolute",
             ));
         }
-        SocketAddr::from_pathname(parent_socket)?;
-
-        let runtime = RuntimeDir::create(runtime)?;
-        let config = runtime.0.join("sway.conf");
-        let ipc = runtime.0.join("ipc");
-        SocketAddr::from_pathname(runtime.0.join("wayland-31"))?;
-        fs::write(
-            &config,
-            format!("xwayland disable\nswaybg_command -\noutput * mode --custom {width}x{height} scale 1\n"),
+        let address = SocketAddrUnix::new(wayland)?;
+        let fd = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
         )?;
-        let mut sway = RunningChild(
-            native_tool("sway")
-                .arg("-c")
-                .arg(&config)
-                .env("XDG_RUNTIME_DIR", &runtime.0)
-                .env("WAYLAND_DISPLAY", parent_socket)
-                .env("SWAYSOCK", &ipc)
-                .env("WLR_BACKENDS", "wayland")
-                .env("WLR_WL_OUTPUTS", "1")
-                .spawn()?,
-        );
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let mut observed = "Wayland socket not found".to_owned();
-        loop {
-            if let Some(status) = sway.0.try_wait()? {
-                return Err(io::Error::other(format!(
-                    "nested Sway exited with {status}"
-                )));
-            }
-            if let Some(wayland) = runtime.wayland_socket()? {
-                match request::<Vec<Output>>(&ipc, GET_OUTPUTS, "") {
-                    Ok(outputs) => {
-                        if let Some(output) = verified_output(&outputs, dimensions) {
-                            return Ok(Self {
-                                _sway: sway,
-                                _runtime: runtime,
-                                connection: Connection {
-                                    ipc,
-                                    wayland,
-                                    output: output.to_owned(),
-                                },
-                            });
-                        }
-                        observed = format!("outputs {outputs:?}");
-                    }
-                    Err(err)
-                        if matches!(
-                            err.kind(),
-                            io::ErrorKind::NotFound
-                                | io::ErrorKind::ConnectionRefused
-                                | io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        observed = format!("IPC at {}: {err}", ipc.display());
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "nested Sway did not report one active {width}x{height} output at scale 1 ({observed})"
-                    ),
-                ));
-            }
-            thread::sleep(RETRY_INTERVAL);
-        }
+        net::connect(&fd, &address)?;
+        let conn = Wayland::from_socket(UnixStream::from(fd)).map_err(io::Error::other)?;
+        let queue = conn.new_event_queue();
+        let handle = queue.handle();
+        let registry = conn.display().get_registry(&handle, ());
+        let mut client = Client {
+            conn,
+            queue,
+            events: Events::default(),
+        };
+        let deadline = Instant::now() + IPC_TIMEOUT;
+        client.roundtrip(deadline)?;
+        let name = client.events.manager_name.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the verified Gamescope socket does not advertise armada_session_manager_v1",
+            )
+        })?;
+        let manager = registry.bind(name, 1, &handle, ());
+        let control = client
+            .events
+            .control_name
+            .map(|name| registry.bind(name, 3, &handle, ()));
+        client.roundtrip(deadline)?;
+        Ok(Self {
+            wayland: wayland.to_owned(),
+            manager,
+            control,
+            client: RefCell::new(client),
+        })
     }
 
-    pub(crate) fn connection(&self) -> Connection {
-        self.connection.clone()
-    }
-}
-
-impl Connection {
     pub(crate) fn wayland(&self) -> &Path {
         &self.wayland
     }
 
     pub(crate) fn windows(&self) -> io::Result<Vec<Window>> {
-        let tree: TreeNode = request(&self.ipc, GET_TREE, "")?;
-        let mut windows = Vec::new();
-        tree.collect_windows(None, false, &mut windows);
-        Ok(windows)
+        let mut client = self.client.borrow_mut();
+        let deadline = Instant::now() + IPC_TIMEOUT;
+        let done = |events: &Events| events.snapshot.as_ref().is_some_and(|list| list.done);
+        // A timed-out list has no serial. Drain its reply before sending another request.
+        if client.events.snapshot.is_some() {
+            client.wait(deadline, done)?;
+            client.events.snapshot = None;
+        }
+        self.manager
+            .send_request(Request::List {})
+            .map_err(dead_object)?;
+        client.events.snapshot = Some(Snapshot::default());
+        client.wait(deadline, done)?;
+        let snapshot = client.events.snapshot.take().unwrap();
+        if snapshot.bytes > MAX_SNAPSHOT_BYTES {
+            return Err(invalid_data("Gamescope window list exceeds size limit"));
+        }
+        Ok(snapshot.windows)
     }
 
-    pub(crate) fn focus(&self, id: u64, fullscreen: bool) -> io::Result<()> {
-        // Only one window per workspace can be fullscreen. Reveal the chosen window in a group.
-        self.command(
-            id,
-            if fullscreen {
-                "fullscreen enable, focus"
-            } else {
-                "focus"
-            },
-        )
+    pub(crate) fn present(&self, id: u64, reserved_bottom: u32) -> io::Result<()> {
+        self.command(Request::Present {
+            window: window_id(id)?,
+            reserved_bottom,
+        })
     }
 
     pub(crate) fn close(&self, id: u64) -> io::Result<()> {
-        self.command(id, "kill")
+        self.command(Request::Close {
+            window: window_id(id)?,
+        })
     }
 
-    pub(crate) fn place(&self, window: &Window, session: u64, fullscreen: bool) -> io::Result<()> {
-        if window.session == Some(session) {
-            return if fullscreen {
-                self.command(window.id, "fullscreen enable")
-            } else {
-                Ok(())
-            };
-        }
-        let suffix = if fullscreen {
-            ", fullscreen enable"
-        } else {
-            ""
-        };
-        self.command(
-            window.id,
-            &format!("move container to workspace armada-{session}{suffix}"),
-        )
+    fn command(&self, request: Request<'_>) -> io::Result<()> {
+        let mut client = self.client.borrow_mut();
+        self.manager.send_request(request).map_err(dead_object)?;
+        client.roundtrip(Instant::now() + IPC_TIMEOUT)
     }
 
     pub(crate) fn capture(&self) -> io::Result<Vec<u8>> {
-        let runtime = self.wayland.parent().expect("nested socket has a runtime");
-        let capture_path = runtime.join(format!("capture-{}", next_name()));
-        let mut capture = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&capture_path)?;
-        fs::remove_file(capture_path)?;
-        let mut grim = RunningChild(
-            native_tool("grim")
-                .arg("-o")
-                .arg(&self.output)
-                .arg("-")
-                .env("XDG_RUNTIME_DIR", runtime)
-                .env("WAYLAND_DISPLAY", &self.wayland)
-                .stdout(Stdio::from(capture.try_clone()?))
-                .spawn()?,
-        );
-        let deadline = Instant::now() + CAPTURE_TIMEOUT;
-        loop {
-            if capture.metadata()?.len() > MAX_CAPTURE {
-                return Err(invalid_data("nested Sway capture exceeds size limit"));
-            }
-            if let Some(status) = grim.0.try_wait()? {
-                if !status.success() {
-                    return Err(io::Error::other(format!("grim exited with {status}")));
-                }
-                break;
-            }
-            timeout_remaining(deadline)?;
-            thread::sleep(RETRY_INTERVAL);
-        }
-        capture.seek(SeekFrom::Start(0))?;
+        let control = self.control.as_ref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the verified Gamescope socket does not support screenshots",
+            )
+        })?;
+        let capture =
+            CaptureDir::new(self.wayland.parent().expect("absolute socket has a parent"))?;
+        let path = capture.0.join("screen.png");
+        let wire_path = path.to_str().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "screenshot path is not UTF-8")
+        })?;
+        let mut client = self.client.borrow_mut();
+        control
+            .send_request(gamescope::gamescope_control::Request::TakeScreenshot {
+                path: wire_path.to_owned(),
+                _type: WEnum::Value(ScreenshotType::ScreenBuffer),
+                flags: 0,
+            })
+            .map_err(dead_object)?;
+        client.events.capture_path = Some(wire_path.to_owned());
+        let result = client.wait(Instant::now() + CAPTURE_TIMEOUT, |events| {
+            events.capture_path.is_none()
+        });
+        client.events.capture_path = None;
+        result?;
         let mut png = Vec::new();
-        capture.take(MAX_CAPTURE + 1).read_to_end(&mut png)?;
-        if png.len() as u64 > MAX_CAPTURE || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        File::open(path)?
+            .take(MAX_CAPTURE_BYTES + 1)
+            .read_to_end(&mut png)?;
+        if png.len() as u64 > MAX_CAPTURE_BYTES || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
             return Err(invalid_data(
-                "grim did not return a PNG within the size limit",
+                "Gamescope did not return a PNG within the size limit",
             ));
         }
         Ok(png)
     }
+}
 
-    fn command(&self, id: u64, command: &str) -> io::Result<()> {
-        let payload = format!("[con_id={id}] {command}");
-        let replies: Vec<CommandReply> = request(&self.ipc, RUN_COMMAND, &payload)?;
-        if replies.is_empty() {
-            return Err(invalid_data("nested Sway returned no command results"));
-        }
-        for reply in replies {
-            if !reply.success {
-                return Err(io::Error::other(
-                    reply
-                        .error
-                        .unwrap_or_else(|| "nested Sway command failed".into()),
-                ));
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.manager.destroy();
+        let _ = self.client.get_mut().queue.flush();
+    }
+}
+
+struct Client {
+    conn: Wayland,
+    queue: EventQueue<Events>,
+    events: Events,
+}
+
+impl Client {
+    fn roundtrip(&mut self, deadline: Instant) -> io::Result<()> {
+        let done = Arc::new(AtomicBool::new(false));
+        self.conn.display().sync(&self.queue.handle(), done.clone());
+        self.wait(deadline, |_| done.load(Ordering::Relaxed))
+    }
+
+    fn wait(&mut self, deadline: Instant, done: impl Fn(&Events) -> bool) -> io::Result<()> {
+        loop {
+            self.queue
+                .dispatch_pending(&mut self.events)
+                .map_err(|err| match err {
+                    DispatchError::Backend(err) => wayland_error(err),
+                    err => io::Error::new(io::ErrorKind::InvalidData, err),
+                })?;
+            if done(&self.events) {
+                return Ok(());
+            }
+            let mut interests = PollFlags::IN;
+            match self.queue.flush() {
+                Ok(()) => {}
+                Err(WaylandError::Io(err)) if err.kind() == io::ErrorKind::WouldBlock => {
+                    interests |= PollFlags::OUT;
+                }
+                Err(err) => return Err(wayland_error(err)),
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let timeout = Timespec::try_from(left).expect("short Wayland deadline");
+            let Some(guard) = self.queue.prepare_read() else {
+                continue;
+            };
+            let mut fds = [PollFd::from_borrowed_fd(guard.connection_fd(), interests)];
+            match poll(&mut fds, Some(&timeout)) {
+                Ok(0) => return Err(io::ErrorKind::TimedOut.into()),
+                Ok(_)
+                    if fds[0]
+                        .revents()
+                        .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) =>
+                {
+                    match guard.read() {
+                        Ok(_) => {}
+                        Err(WaylandError::Io(err))
+                            if matches!(
+                                err.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                            ) => {}
+                        Err(err) => return Err(wayland_error(err)),
+                    }
+                }
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(err) => return Err(err.into()),
             }
         }
-        Ok(())
     }
 }
 
-#[derive(Deserialize)]
-struct CommandReply {
-    success: bool,
-    error: Option<String>,
+#[derive(Default)]
+struct Events {
+    manager_name: Option<u32>,
+    control_name: Option<u32>,
+    snapshot: Option<Snapshot>,
+    capture_path: Option<String>,
 }
 
-#[derive(Debug, Deserialize)]
-struct Output {
-    name: String,
-    active: bool,
-    current_mode: Option<Mode>,
-    scale: f64,
+#[derive(Default)]
+struct Snapshot {
+    windows: Vec<Window>,
+    bytes: usize,
+    done: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct Mode {
-    width: u32,
-    height: u32,
-}
-
-fn verified_output(outputs: &[Output], dimensions: (u32, u32)) -> Option<&str> {
-    let mut active = outputs.iter().filter(|output| output.active);
-    let output = active.next()?;
-    let mode = output.current_mode.as_ref()?;
-    (active.next().is_none()
-        && output.scale == 1.0
-        && (mode.width, mode.height) == dimensions
-        && !output.name.is_empty())
-    .then_some(output.name.as_str())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum NodeType {
-    Workspace,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize)]
-struct TreeNode {
-    id: u64,
-    #[serde(rename = "type")]
-    kind: NodeType,
-    pid: Option<u32>,
-    focused: bool,
-    app_id: Option<String>,
-    name: Option<String>,
-    #[serde(default)]
-    nodes: Vec<TreeNode>,
-    #[serde(default)]
-    floating_nodes: Vec<TreeNode>,
-}
-
-impl TreeNode {
-    fn collect_windows(self, mut session: Option<u64>, floating: bool, windows: &mut Vec<Window>) {
-        if matches!(self.kind, NodeType::Workspace) {
-            session = self
-                .name
-                .as_deref()
-                .and_then(|name| name.strip_prefix("armada-"))
-                .and_then(|id| id.parse().ok());
+impl Dispatch<wl_registry::WlRegistry, ()> for Events {
+    fn event(
+        state: &mut Self,
+        _: &wl_registry::WlRegistry,
+        event: wl_registry::Event,
+        _: &(),
+        _: &Wayland,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_registry::Event::Global {
+                name,
+                interface,
+                version,
+            } => {
+                if interface == ArmadaSessionManagerV1::interface().name && version >= 1 {
+                    state.manager_name = Some(name);
+                } else if interface == GamescopeControl::interface().name && version >= 3 {
+                    state.control_name = Some(name);
+                }
+            }
+            wl_registry::Event::GlobalRemove { name } => {
+                if state.manager_name == Some(name) {
+                    state.manager_name = None;
+                }
+                if state.control_name == Some(name) {
+                    state.control_name = None;
+                }
+            }
+            _ => {}
         }
-        if let Some(pid) = self.pid.filter(|pid| *pid != 0) {
-            windows.push(Window {
-                id: self.id,
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, Arc<AtomicBool>> for Events {
+    fn event(
+        _: &mut Self,
+        _: &wl_callback::WlCallback,
+        _: wl_callback::Event,
+        done: &Arc<AtomicBool>,
+        _: &Wayland,
+        _: &QueueHandle<Self>,
+    ) {
+        done.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Dispatch<ArmadaSessionManagerV1, ()> for Events {
+    fn event(
+        state: &mut Self,
+        _: &ArmadaSessionManagerV1,
+        event: SessionEvent,
+        _: &(),
+        _: &Wayland,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(snapshot) = state.snapshot.as_mut().filter(|list| !list.done) else {
+            return;
+        };
+        match event {
+            SessionEvent::Window {
+                id,
                 pid,
-                focused: self.focused,
-                floating,
-                session,
-                app_id: self.app_id.unwrap_or_default(),
-                title: self.name.unwrap_or_default(),
-            });
-        }
-        for child in self.nodes {
-            child.collect_windows(session, floating, windows);
-        }
-        for child in self.floating_nodes {
-            child.collect_windows(session, true, windows);
-        }
-    }
-}
-
-#[repr(C)]
-struct UnixAddress {
-    family: c_ushort,
-    path: [u8; 108],
-}
-
-unsafe extern "C" {
-    fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
-    fn connect(fd: c_int, address: *const UnixAddress, len: c_uint) -> c_int;
-}
-
-fn connect_ipc(path: &Path) -> io::Result<UnixStream> {
-    const AF_UNIX: c_ushort = 1;
-    const SOCK_STREAM: c_int = 1;
-    const SOCK_CLOEXEC: c_int = 0o2000000;
-    SocketAddr::from_pathname(path)?;
-    let bytes = path.as_os_str().as_bytes();
-    let mut address = UnixAddress {
-        family: AF_UNIX,
-        path: [0; 108],
-    };
-    address.path[..bytes.len()].copy_from_slice(bytes);
-    // A nonblocking connect fails instead of hanging when a wedged Sway fills its backlog.
-    let fd = unsafe { socket(AF_UNIX.into(), SOCK_STREAM | SOCK_CLOEXEC, 0) };
-    if fd == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    // socket returned a fresh descriptor, now owned by the stream.
-    let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    stream.set_nonblocking(true)?;
-    // Linux sockaddr_un has a native-endian family followed by a NUL-terminated path.
-    if unsafe {
-        connect(
-            stream.as_raw_fd(),
-            &address,
-            size_of::<UnixAddress>() as c_uint,
-        )
-    } == -1
-    {
-        return Err(ipc_io_error(io::Error::last_os_error()));
-    }
-    stream.set_nonblocking(false)?;
-    Ok(stream)
-}
-
-fn request<T: DeserializeOwned>(ipc: &Path, kind: u32, payload: &str) -> io::Result<T> {
-    let deadline = Instant::now() + IPC_TIMEOUT;
-    let mut stream = connect_ipc(ipc)?;
-    let length = u32::try_from(payload.len()).map_err(|_| invalid_data("IPC request too large"))?;
-    let mut message = Vec::with_capacity(14 + payload.len());
-    message.extend_from_slice(MAGIC);
-    message.extend_from_slice(&length.to_ne_bytes());
-    message.extend_from_slice(&kind.to_ne_bytes());
-    message.extend_from_slice(payload.as_bytes());
-    let mut bytes = message.as_slice();
-    while !bytes.is_empty() {
-        stream.set_write_timeout(Some(timeout_remaining(deadline)?))?;
-        match stream.write(bytes) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(n) => bytes = &bytes[n..],
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(ipc_io_error(err)),
+                flags,
+                app_id,
+                title,
+            } => {
+                snapshot.bytes = snapshot
+                    .bytes
+                    .saturating_add(size_of::<Window>() + app_id.len() + title.len());
+                if snapshot.bytes <= MAX_SNAPSHOT_BYTES {
+                    snapshot.windows.push(Window {
+                        id: u64::from(id),
+                        pid,
+                        focused: flags & 1 != 0,
+                        floating: flags & 2 != 0,
+                        app_id,
+                        title,
+                    });
+                }
+            }
+            SessionEvent::Done => snapshot.done = true,
         }
     }
-    let mut header = [0; 14];
-    read_ipc(&mut stream, &mut header, deadline)?;
-    if &header[..6] != MAGIC || u32::from_ne_bytes(header[10..14].try_into().unwrap()) != kind {
-        return Err(invalid_data("unexpected nested Sway IPC reply header"));
-    }
-    let length = u32::from_ne_bytes(header[6..10].try_into().unwrap()) as usize;
-    if length > MAX_REPLY {
-        return Err(invalid_data("nested Sway IPC reply exceeds size limit"));
-    }
-    let mut payload = vec![0; length];
-    read_ipc(&mut stream, &mut payload, deadline)?;
-    serde_json::from_slice(&payload).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
-fn read_ipc(stream: &mut UnixStream, mut bytes: &mut [u8], deadline: Instant) -> io::Result<()> {
-    while !bytes.is_empty() {
-        stream.set_read_timeout(Some(timeout_remaining(deadline)?))?;
-        match stream.read(bytes) {
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(n) => bytes = &mut bytes[n..],
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-            Err(err) => return Err(ipc_io_error(err)),
+impl Dispatch<GamescopeControl, ()> for Events {
+    fn event(
+        state: &mut Self,
+        _: &GamescopeControl,
+        event: ControlEvent,
+        _: &(),
+        _: &Wayland,
+        _: &QueueHandle<Self>,
+    ) {
+        // Gamescope broadcasts completion for all screenshot clients, not just the requester.
+        if let ControlEvent::ScreenshotTaken { path } = event {
+            if state.capture_path.as_deref() == Some(path.as_str()) {
+                state.capture_path = None;
+            }
         }
     }
-    Ok(())
 }
 
-fn timeout_remaining(deadline: Instant) -> io::Result<Duration> {
-    deadline
-        .checked_duration_since(Instant::now())
-        .filter(|time| !time.is_zero())
-        .ok_or_else(|| io::ErrorKind::TimedOut.into())
+fn window_id(id: u64) -> io::Result<u32> {
+    u32::try_from(id).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))
 }
 
-fn ipc_io_error(err: io::Error) -> io::Error {
-    if err.kind() == io::ErrorKind::WouldBlock {
-        io::ErrorKind::TimedOut.into()
-    } else {
-        err
+fn dead_object(err: InvalidId) -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, err)
+}
+
+fn wayland_error(err: WaylandError) -> io::Error {
+    match err {
+        WaylandError::Io(err) => err,
+        err => io::Error::new(io::ErrorKind::InvalidData, err),
     }
 }
 
@@ -446,34 +400,14 @@ fn invalid_data(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn native_tool(program: &str) -> Command {
-    let mut command = Command::new(program);
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .env_remove("DISPLAY")
-        .env_remove("XAUTHORITY")
-        .env_remove("WAYLAND_SOCKET");
-    if std::env::var_os("APPIMAGE").is_some() || std::env::var_os("APPDIR").is_some() {
-        command
-            .env("PATH", "/usr/bin:/bin")
-            .env_remove("LD_LIBRARY_PATH")
-            .env_remove("LD_PRELOAD")
-            .env_remove("LD_AUDIT");
-    }
-    command
-}
+struct CaptureDir(PathBuf);
 
-fn next_name() -> u64 {
-    NEXT_NAME.fetch_add(1, Ordering::Relaxed)
-}
-
-struct RuntimeDir(PathBuf);
-
-impl RuntimeDir {
-    fn create(parent: &Path) -> io::Result<Self> {
+impl CaptureDir {
+    fn new(parent: &Path) -> io::Result<Self> {
+        static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = parent.join(format!("av-{:x}-{:x}", process::id(), next_name()));
+            let number = NEXT_CAPTURE.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!("armada-capture-{}-{number}", std::process::id()));
             match DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -481,300 +415,280 @@ impl RuntimeDir {
             }
         }
     }
-
-    fn wayland_socket(&self) -> io::Result<Option<PathBuf>> {
-        let mut socket = None;
-        for entry in fs::read_dir(&self.0)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name.to_str().is_some_and(|name| {
-                name.strip_prefix("wayland-").is_some_and(|suffix| {
-                    !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit())
-                })
-            }) && entry.file_type()?.is_socket()
-                && socket.replace(entry.path()).is_some()
-            {
-                return Err(invalid_data("nested Sway created multiple Wayland sockets"));
-            }
-        }
-        Ok(socket)
-    }
 }
 
-impl Drop for RuntimeDir {
+impl Drop for CaptureDir {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-struct RunningChild(Child);
-
-impl Drop for RunningChild {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = fs::remove_file(self.0.join("screen.png"));
+        let _ = fs::remove_dir(&self.0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
     use std::os::unix::net::UnixListener;
+    use std::thread;
 
-    fn exchange<T>(
-        kind: u32,
-        expected: &str,
-        reply: impl FnOnce(UnixStream) + Send,
-        client: impl FnOnce(Connection) -> T,
-    ) -> T {
-        let runtime = RuntimeDir::create(&std::env::temp_dir()).unwrap();
-        let ipc = runtime.0.join("ipc");
-        let listener = UnixListener::bind(&ipc).unwrap();
-        listener.set_nonblocking(true).unwrap();
+    const MANAGER: &str = "armada_session_manager_v1";
+    const CONTROL: &str = "gamescope_control";
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
+
+    fn exercise(server: impl FnOnce(Peer) + Send, client: impl FnOnce(&Path)) {
+        let dir = CaptureDir::new(&std::env::temp_dir()).unwrap();
+        let path = dir.0.join("wayland-1");
+        let listener = UnixListener::bind(&path).unwrap();
+        let timeout = Duration::from_secs(3);
         thread::scope(|scope| {
-            let server = scope.spawn(move || {
-                let deadline = Instant::now() + STARTUP_TIMEOUT;
-                let mut socket = loop {
-                    match listener.accept() {
-                        Ok((socket, _)) => break socket,
-                        Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                            timeout_remaining(deadline).expect("client did not connect");
-                            thread::sleep(RETRY_INTERVAL);
-                        }
-                        Err(err) => panic!("accepting test IPC request: {err}"),
-                    }
-                };
-                socket.set_read_timeout(Some(IPC_TIMEOUT)).unwrap();
-                let mut header = [0; 14];
-                socket.read_exact(&mut header).unwrap();
-                assert_eq!(&header[..6], b"i3-ipc");
-                assert_eq!(&header[6..10], &(expected.len() as u32).to_ne_bytes());
-                assert_eq!(&header[10..14], &kind.to_ne_bytes());
-                let mut payload = vec![0; expected.len()];
-                socket.read_exact(&mut payload).unwrap();
-                assert_eq!(payload, expected.as_bytes());
-                reply(socket);
+            scope.spawn(move || {
+                let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+                assert_eq!(
+                    poll(&mut fds, Some(&timeout.try_into().unwrap())).unwrap(),
+                    1
+                );
+                let (stream, _) = listener.accept().unwrap();
+                stream.set_read_timeout(Some(timeout)).unwrap();
+                stream.set_write_timeout(Some(timeout)).unwrap();
+                server(Peer(stream));
             });
-            let result = client(Connection {
-                ipc,
-                wayland: runtime.0.join("wayland-1"),
-                output: "WL-1".into(),
-            });
-            server.join().unwrap();
-            result
-        })
+            client(&path);
+        });
+        fs::remove_file(path).unwrap();
     }
 
-    fn header(socket: &mut UnixStream, kind: u32, len: usize) {
-        socket.write_all(b"i3-ipc").unwrap();
-        socket.write_all(&(len as u32).to_ne_bytes()).unwrap();
-        socket.write_all(&kind.to_ne_bytes()).unwrap();
+    fn ints(values: &[u32]) -> Vec<u8> {
+        values.iter().flat_map(|x| x.to_ne_bytes()).collect()
     }
 
-    fn send(mut socket: UnixStream, kind: u32, json: &str) {
-        header(&mut socket, kind, json.len());
-        socket.write_all(json.as_bytes()).unwrap();
+    fn uint(bytes: &[u8]) -> u32 {
+        u32::from_ne_bytes(bytes[..4].try_into().unwrap())
     }
 
-    #[test]
-    fn lists_owned_tiled_and_floating_windows() {
-        let tree = r#"{"id":1,"type":"root","focused":false,"nodes":[
-            {"id":2,"type":"workspace","name":"armada-9","focused":false,"nodes":[
-                {"id":102,"type":"con","pid":1001,"focused":true,"app_id":"armada","name":"Armada View"}
-            ],"floating_nodes":[{"id":3,"type":"floating_con","focused":false,"nodes":[
-                {"id":103,"type":"con","pid":1002,"focused":false,"app_id":null,"name":null}
-            ]}]}
-        ]}"#;
-        let windows = exchange(4, "", |socket| send(socket, 4, tree), |conn| conn.windows());
-        assert_eq!(
-            windows.unwrap(),
-            vec![
-                Window {
-                    id: 102,
-                    pid: 1001,
-                    focused: true,
-                    floating: false,
-                    session: Some(9),
-                    app_id: "armada".into(),
-                    title: "Armada View".into()
-                },
-                Window {
-                    id: 103,
-                    pid: 1002,
-                    focused: false,
-                    floating: true,
-                    session: Some(9),
-                    app_id: String::new(),
-                    title: String::new()
-                },
-            ]
-        );
+    fn put_string(body: &mut Vec<u8>, s: &str) {
+        body.extend(ints(&[(s.len() + 1) as u32]));
+        body.extend(s.as_bytes());
+        body.resize((body.len() + 1).next_multiple_of(4), 0);
     }
 
-    fn test_window(session: Option<u64>) -> Window {
-        Window {
-            id: 101,
-            pid: 1001,
-            focused: false,
-            floating: false,
-            session,
-            app_id: String::new(),
-            title: String::new(),
+    struct Peer(UnixStream);
+
+    impl Peer {
+        fn request(&mut self, object: u32, opcode: u16) -> Vec<u8> {
+            let mut header = [0; 8];
+            self.0.read_exact(&mut header).unwrap();
+            let size_op = uint(&header[4..]);
+            assert_eq!((uint(&header), size_op as u16), (object, opcode));
+            let mut body = vec![0; (size_op >> 16) as usize - 8];
+            self.0.read_exact(&mut body).unwrap();
+            body
         }
-    }
 
-    #[test]
-    fn reports_a_failed_fullscreen_command() {
-        for (fullscreen_result, success) in [
-            (r#"{"success":true}"#, true),
-            (r#"{"success":false,"error":"window vanished"}"#, false),
-        ] {
-            let result = exchange(
-                0,
-                "[con_id=101] move container to workspace armada-9, fullscreen enable",
-                |socket| {
-                    send(
-                        socket,
-                        0,
-                        &format!(r#"[{{"success":true}},{fullscreen_result}]"#),
-                    )
-                },
-                |conn| conn.place(&test_window(None), 9, true),
-            );
-            assert_eq!(result.is_ok(), success);
+        fn event(&mut self, object: u32, opcode: u16, body: &[u8]) {
+            let mut bytes = ints(&[object, ((body.len() as u32 + 8) << 16) | u32::from(opcode)]);
+            bytes.extend(body);
+            self.0.write_all(&bytes).unwrap();
         }
-    }
 
-    #[test]
-    fn keeps_dialog_placement_and_focus_non_fullscreen() {
-        let dialog = Window {
-            floating: true,
-            ..test_window(Some(3))
-        };
-        let ok = |socket| send(socket, 0, r#"[{"success":true}]"#);
-        exchange(
-            0,
-            "[con_id=101] move container to workspace armada-9",
-            ok,
-            |conn| conn.place(&dialog, 9, false),
-        )
-        .unwrap();
-        exchange(0, "[con_id=101] focus", ok, |conn| {
-            conn.focus(dialog.id, false)
-        })
-        .unwrap();
-    }
-
-    #[test]
-    fn fullscreen_in_the_assigned_workspace_does_not_move() {
-        exchange(
-            0,
-            "[con_id=101] fullscreen enable",
-            |socket| send(socket, 0, r#"[{"success":true}]"#),
-            |conn| conn.place(&test_window(Some(9)), 9, true),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn rejects_wrong_reply_kind_and_oversized_payload() {
-        for (kind, len) in [(3, 0), (4, MAX_REPLY + 1)] {
-            let result = exchange(
-                4,
-                "",
-                |mut socket| header(&mut socket, kind, len),
-                |conn| conn.windows(),
-            );
-            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        fn sync_done(&mut self, callback: u32) {
+            self.event(callback, 0, &ints(&[0]));
+            self.event(1, 1, &ints(&[callback]));
         }
-    }
 
-    #[test]
-    fn times_out_when_a_reply_stalls() {
-        let result = exchange(
-            4,
-            "",
-            |mut socket| {
-                header(&mut socket, 4, 10);
-                socket.write_all(b"{").unwrap();
-                // Keep the reply open until the client times out and disconnects.
-                socket
-                    .set_read_timeout(Some(Duration::from_secs(3)))
-                    .unwrap();
-                assert_eq!(socket.read(&mut [0]).unwrap(), 0);
-            },
-            |conn| conn.windows(),
-        );
-        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
-    }
-
-    #[test]
-    fn requires_a_single_active_native_scale_output() {
-        let json = r#"{"name":"WL-1","active":true,"current_mode":{"width":1240,"height":1080},"scale":1}"#;
-        let outputs = |json: &str| serde_json::from_str::<Vec<Output>>(json).unwrap();
-        let one = outputs(&format!("[{json}]"));
-        assert_eq!(verified_output(&one, (1240, 1080)), Some("WL-1"));
-        assert_eq!(verified_output(&one, (1280, 1080)), None);
-        let two = outputs(&format!("[{json},{json}]"));
-        assert_eq!(verified_output(&two, (1240, 1080)), None);
-        for wrong in [
-            json.replace("true", "false"),
-            json.replace("\"scale\":1", "\"scale\":2"),
-        ] {
-            assert_eq!(
-                verified_output(&outputs(&format!("[{wrong}]")), (1240, 1080)),
-                None
-            );
-        }
-    }
-
-    #[test]
-    #[ignore = "requires Sway and grim on PATH"]
-    fn starts_nested_sway_and_captures_native_resolution() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let runtime = RuntimeDir::create(&std::env::temp_dir()).unwrap();
-        let config = runtime.0.join("parent.conf");
-        fs::write(
-            &config,
-            "xwayland disable\noutput * mode --custom 1240x1080 scale 1\nfor_window [app_id=\".*\"] fullscreen enable\n",
-        ).unwrap();
-        let mut parent = RunningChild(
-            native_tool("sway")
-                .arg("-c")
-                .arg(config)
-                .env("XDG_RUNTIME_DIR", &runtime.0)
-                .env("SWAYSOCK", runtime.0.join("ipc"))
-                .env_remove("WAYLAND_DISPLAY")
-                .env("WLR_BACKENDS", "headless")
-                .env("WLR_HEADLESS_OUTPUTS", "1")
-                .env("WLR_RENDERER", "pixman")
-                .spawn()
-                .unwrap(),
-        );
-        let deadline = Instant::now() + STARTUP_TIMEOUT;
-        let parent_socket = loop {
-            assert!(parent.0.try_wait().unwrap().is_none());
-            if let Some(socket) = runtime.wayland_socket().unwrap() {
-                break socket;
+        fn initial_globals(&mut self, globals: &[(&str, u32)]) -> u32 {
+            let registry = uint(&self.request(1, 1));
+            let callback = uint(&self.request(1, 0));
+            for (index, &(interface, version)) in globals.iter().enumerate() {
+                let mut body = ints(&[(index + 100) as u32]);
+                put_string(&mut body, interface);
+                body.extend(ints(&[version]));
+                self.event(registry, 0, &body);
             }
-            timeout_remaining(deadline).unwrap();
-            thread::sleep(RETRY_INTERVAL);
-        };
+            self.sync_done(callback);
+            registry
+        }
 
-        let host = Host::start(&runtime.0, &parent_socket, (1240, 1080)).unwrap();
-        let conn = host.connection();
-        let nested_runtime = conn.wayland().parent().unwrap();
-        assert_ne!(conn.wayland(), parent_socket);
-        assert_eq!(
-            fs::metadata(nested_runtime).unwrap().permissions().mode() & 0o777,
-            0o700
+        fn bind(&mut self, registry: u32, name: u32, interface: &str, version: u32) -> u32 {
+            let body = self.request(registry, 0);
+            let mut expected = ints(&[name]);
+            put_string(&mut expected, interface);
+            expected.extend(ints(&[version]));
+            assert_eq!(&body[..body.len() - 4], expected);
+            uint(&body[body.len() - 4..])
+        }
+
+        fn sync(&mut self) {
+            let callback = uint(&self.request(1, 0));
+            self.sync_done(callback);
+        }
+
+        fn window(&mut self, manager: u32, id: u32, flags: u32, app_id: &str, title: &str) {
+            let mut body = ints(&[id, 500, flags]);
+            put_string(&mut body, app_id);
+            put_string(&mut body, title);
+            self.event(manager, 0, &body);
+        }
+    }
+
+    #[test]
+    fn lists_presents_and_closes_on_one_manager() {
+        fn requires_send<T: Send>() {}
+        requires_send::<Connection>();
+        exercise(
+            |mut peer| {
+                let registry = peer.initial_globals(&[(MANAGER, 1), (CONTROL, 2)]);
+                let manager = peer.bind(registry, 100, MANAGER, 1);
+                peer.sync();
+                assert!(peer.request(manager, 1).is_empty());
+                peer.window(manager, u32::MAX, 1 | (1 << 31), "armada", "Armada View");
+                peer.window(manager, 42, 2, "", "Dialog");
+                peer.event(manager, 1, &[]);
+                assert_eq!(peer.request(manager, 2), ints(&[u32::MAX, 64]));
+                peer.sync();
+                assert_eq!(peer.request(manager, 3), ints(&[42]));
+                peer.sync();
+                assert!(peer.request(manager, 1).is_empty());
+                peer.event(manager, 1, &[]);
+                assert!(peer.request(manager, 0).is_empty());
+            },
+            |path| {
+                let conn = Connection::connect(path).unwrap();
+                assert_eq!(conn.wayland(), path);
+                assert_eq!(
+                    conn.capture().unwrap_err().kind(),
+                    io::ErrorKind::Unsupported
+                );
+                assert_eq!(
+                    conn.windows().unwrap(),
+                    vec![
+                        Window {
+                            id: u64::from(u32::MAX),
+                            pid: 500,
+                            focused: true,
+                            floating: false,
+                            app_id: "armada".into(),
+                            title: "Armada View".into()
+                        },
+                        Window {
+                            id: 42,
+                            pid: 500,
+                            focused: false,
+                            floating: true,
+                            app_id: "".into(),
+                            title: "Dialog".into()
+                        },
+                    ]
+                );
+                assert_eq!(
+                    conn.close(u64::MAX).unwrap_err().kind(),
+                    io::ErrorKind::InvalidInput
+                );
+                conn.present(u64::from(u32::MAX), 64).unwrap();
+                conn.close(42).unwrap();
+                assert!(conn.windows().unwrap().is_empty());
+            },
         );
-        assert!(conn.windows().unwrap().is_empty());
-        let png = conn.capture().unwrap();
-        let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
-        assert_eq!((image.width(), image.height()), (1240, 1080));
-        drop(host);
-        assert!(!nested_runtime.exists());
+    }
+
+    #[test]
+    fn rejects_a_compositor_without_the_session_manager() {
+        exercise(
+            |mut peer| {
+                peer.initial_globals(&[(CONTROL, 6)]);
+            },
+            |path| {
+                assert_eq!(
+                    Connection::connect(path).err().unwrap().kind(),
+                    io::ErrorKind::Unsupported
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn connect_times_out_when_the_compositor_does_not_reply() {
+        exercise(
+            |mut peer| {
+                peer.request(1, 1);
+                peer.request(1, 0);
+                assert_eq!(peer.0.read(&mut [0]).unwrap(), 0);
+            },
+            |path| {
+                assert_eq!(
+                    Connection::connect(path).err().unwrap().kind(),
+                    io::ErrorKind::TimedOut
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn waits_for_done_and_does_not_reuse_a_timed_out_snapshot() {
+        exercise(
+            |mut peer| {
+                let registry = peer.initial_globals(&[(MANAGER, 1)]);
+                let manager = peer.bind(registry, 100, MANAGER, 1);
+                peer.sync();
+                assert!(peer.request(manager, 1).is_empty());
+                peer.window(manager, 5, 0, "old", "Old");
+                assert_eq!(peer.request(manager, 2), ints(&[7, 0]));
+                peer.event(manager, 1, &[]);
+                peer.sync();
+                assert!(peer.request(manager, 1).is_empty());
+                peer.window(manager, 7, 1, "new", "New");
+                peer.event(manager, 1, &[]);
+                assert!(peer.request(manager, 0).is_empty());
+            },
+            |path| {
+                let conn = Connection::connect(path).unwrap();
+                assert_eq!(conn.windows().unwrap_err().kind(), io::ErrorKind::TimedOut);
+                conn.present(7, 0).unwrap();
+                let windows = conn.windows().unwrap();
+                assert_eq!(
+                    windows.iter().map(|window| window.id).collect::<Vec<_>>(),
+                    [7]
+                );
+            },
+        );
+    }
+
+    #[test]
+    fn captures_only_after_the_matching_screenshot_event() {
+        for matching_event in [true, false] {
+            exercise(
+                move |mut peer| {
+                    let registry = peer.initial_globals(&[(MANAGER, 1), (CONTROL, 6)]);
+                    let manager = peer.bind(registry, 100, MANAGER, 1);
+                    let control = peer.bind(registry, 101, CONTROL, 3);
+                    peer.sync();
+                    let body = peer.request(control, 2);
+                    let string_len = uint(&body) as usize;
+                    let path = std::str::from_utf8(&body[4..4 + string_len - 1]).unwrap();
+                    assert!(Path::new(path).is_absolute());
+                    assert_eq!(&body[4 + string_len.next_multiple_of(4)..], ints(&[4, 0]));
+                    fs::write(path, PNG).unwrap();
+                    let mut body = Vec::new();
+                    put_string(
+                        &mut body,
+                        if matching_event {
+                            path
+                        } else {
+                            "/elsewhere.png"
+                        },
+                    );
+                    peer.event(control, 2, &body);
+                    assert!(peer.request(manager, 0).is_empty());
+                    assert!(!Path::new(path).exists());
+                },
+                |path| {
+                    let conn = Connection::connect(path).unwrap();
+                    if matching_event {
+                        assert_eq!(conn.capture().unwrap(), PNG);
+                    } else {
+                        assert_eq!(conn.capture().unwrap_err().kind(), io::ErrorKind::TimedOut);
+                    }
+                },
+            );
+        }
     }
 }

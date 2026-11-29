@@ -52,6 +52,7 @@ pub(super) enum Action {
 }
 
 pub(super) struct Bar {
+    height: u32,
     visible: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     wake: Ping,
@@ -62,10 +63,11 @@ impl Bar {
     // `emit` runs inline on the Wayland thread and must not block.
     pub(super) fn start(
         wayland: &Path,
-        panel_width: u32,
+        pixels: (u32, u32),
         emit: impl Fn(Action) + Send + 'static,
     ) -> io::Result<Self> {
-        let geometry = Geometry::for_panel(panel_width)?;
+        let geometry = Geometry::for_panel(pixels)?;
+        let height = geometry.height as u32;
         let conn =
             Connection::from_socket(UnixStream::connect(wayland)?).map_err(io::Error::other)?;
         let (globals, queue) = registry_queue_init(&conn).map_err(io::Error::other)?;
@@ -117,11 +119,16 @@ impl Bar {
                 }
             })?;
         Ok(Self {
+            height,
             visible,
             stop,
             wake,
             worker: Some(worker),
         })
+    }
+
+    pub(super) fn height(&self) -> u32 {
+        self.height
     }
 
     pub(super) fn set_visible(&self, visible: bool) {
@@ -175,14 +182,17 @@ struct Geometry {
 type Point = (f64, f64);
 
 impl Geometry {
-    fn for_panel(panel_width: u32) -> io::Result<Self> {
-        if panel_width < 2 {
+    fn for_panel((width, height): (u32, u32)) -> io::Result<Self> {
+        if width < 2 || height < 2 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid session bar panel width",
             ));
         }
-        let scale = (f64::from(panel_width) / 1240.0).min(1.6);
+        let scale = f64::from(crate::navigation::scale(iced::Size::new(
+            width as f32,
+            height as f32,
+        )));
         Ok(Self {
             target_width: (160.0 * scale).round().max(1.0) as i32,
             height: (104.0 * scale).round().max(1.0) as i32,
@@ -269,7 +279,7 @@ impl Client {
                 );
                 layer.set_anchor(Anchor::BOTTOM | Anchor::RIGHT);
                 layer.set_size(self.geometry.width() as u32, self.geometry.height as u32);
-                layer.set_exclusive_zone(-1);
+                layer.set_exclusive_zone(self.geometry.height);
                 layer.set_keyboard_interactivity(KeyboardInteractivity::None);
                 layer.commit();
                 self.surface = Surface::Configuring(layer);
@@ -584,7 +594,7 @@ mod tests {
 
     #[test]
     fn corner_hit_targets_exclude_the_rest_of_the_app() {
-        let geometry = Geometry::for_panel(1240).unwrap();
+        let geometry = Geometry::for_panel((1240, 1080)).unwrap();
         assert_eq!(geometry.target((0.0, 0.0)), Some(Action::Home));
         assert_eq!(geometry.target((159.99, 103.99)), Some(Action::Home));
         assert_eq!(geometry.target((160.0, 0.0)), Some(Action::Overview));
@@ -596,7 +606,7 @@ mod tests {
 
     #[test]
     fn only_the_original_contact_can_release_inside_its_target() {
-        let geometry = Geometry::for_panel(1240).unwrap();
+        let geometry = Geometry::for_panel((1240, 1080)).unwrap();
         let mut devices = Devices::default();
         let touch = Contact::Touch(1);
         let home = geometry.target((80.0, 52.0));

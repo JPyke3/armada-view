@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="armada_session_manager_v1">
+  <interface name="armada_session_manager_v1" version="1">
+    <request name="destroy" type="destructor"/>
+    <request name="list"/>
+    <request name="present">
+      <arg name="window" type="uint"/>
+      <arg name="reserved_bottom" type="uint"/>
+    </request>
+    <request name="close">
+      <arg name="window" type="uint"/>
+    </request>
+
+    <event name="window">
+      <arg name="id" type="uint"/>
+      <arg name="pid" type="uint"/>
+      <arg name="flags" type="uint" summary="bit 0 is focused; bit 1 is floating"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+    <event name="done" summary="end of the list snapshot"/>
+  </interface>
+</protocol>
