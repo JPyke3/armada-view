@@ -83,6 +83,7 @@ pub struct Frame<'a, Message> {
 impl Navigation {
     pub fn view<'a, Message: Clone + 'a>(
         frame: Frame<'a, Message>,
+        simulate_touch: bool,
         on_action: impl Fn(Action) -> Message,
     ) -> Element<'a, Message> {
         let Frame {
@@ -199,7 +200,10 @@ impl Navigation {
                 .height(Fill),
             );
         }
-        touch::single_contact(layers.push(corner).width(Fill).height(Fill).into())
+        touch::single_contact(
+            layers.push(corner).width(Fill).height(Fill).into(),
+            simulate_touch,
+        )
     }
 }
 
