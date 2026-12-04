@@ -1,6 +1,6 @@
 # Power feed
 
-Power feed shows session suspend and resume on the panel. Suspended replaces the no-game screen. Awake brings that screen back.
+Power feed shows session suspend and resume on the panel. `Suspended` replaces the normal view. Returning to awake restores it if the panel is on and the bottom link is still ready. In this fixture, the normal view is `No game selected`.
 
 ## Sub-features
 

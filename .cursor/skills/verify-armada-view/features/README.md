@@ -40,7 +40,7 @@ Keep implementation details out of the map. Name only user paths, stable handles
 
 ## Features
 
-- [Shell phase](./shell-phase.md) covers the panel while the bottom compositor is down, then the no-game screen after it comes up.
+- [Shell phase](./shell-phase.md) covers the waiting panel and the transition to the Game screen when the bottom display is announced.
 - [Power feed](./shell-power.md) covers suspend and resume of the session feed.
 - [Selected artwork](./artwork-selected.md) covers the hero, logo, and text fallback for the selected game.
 - [Missing artwork](./artwork-missing.md) covers a selected game whose hero file is absent.
