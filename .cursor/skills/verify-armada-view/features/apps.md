@@ -23,4 +23,4 @@ Preconditions:
 
 ## Gotchas
 
-- Xvfb has no bottom Gamescope session. The recorder exercises launch failure only. A successful launch needs an installed app and a bottom Gamescope session.
+- Xvfb has no bottom Gamescope session. The recorder exercises launch failure only. A successful launch is an [app session](./app-sessions.md).

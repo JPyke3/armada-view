@@ -26,4 +26,5 @@ Preconditions:
 ## Gotchas
 
 - The idle timeout applies on the Game screen. The Settings preview closes the controls before showing Ambient mode.
+- Entry moves the logo to center and fades it for about 1.5 seconds. The capture is the settled black frame.
 - The drive checks mouse and keyboard input on Xvfb. Physical touch needs a run on the device.
