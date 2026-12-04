@@ -10,7 +10,7 @@ Apps lists desktop applications. Choose a category to narrow the catalog. Select
 
 ## How to get to it (user POV)
 
-- From the Game screen, tap **Open controls** in the bottom-right corner. Apps opens by default. From another controls screen, tap **Apps** in the footer.
+- From the Game screen, tap **Open controls** in the bottom-right corner. Apps opens by default. From another controls tab, tap **Apps** in the footer. Inside a Settings group or editor, use **Back** until the tab icons return.
 - Open the category picker, choose a category, then tap an app tile.
 
 ## Driving it with the redesign recorder
@@ -19,7 +19,7 @@ Preconditions:
 
 - Build and check the recorder prerequisites in [Helpers](../SKILL.md#helpers).
 
-- **Open, filter, and select an app.** Run `python3 scripts/capture-redesign.py`. In `target/redesign-evidence/`, inspect `apps.png`, `categories.png`, `apps-filtered.png`, and `launch-failed.png`. Check that the final frame says `COULD NOT OPEN ON BOTTOM SCREEN`. Use the video to confirm the order of the actions.
+- **Open, filter, and select an app.** Run `python3 scripts/capture-redesign.py`. In `target/redesign-evidence/`, inspect `apps.png`, `categories.png`, `apps-filtered.png`, and `launch-failed.png`. Check that the category changes from **All categories** to **Graphics**, with a reduced catalog, and that `launch-failed.png` says `COULD NOT OPEN ON BOTTOM SCREEN`. The script can write these files even if a click missed, so use the frames and video to confirm what happened.
 
 ## Gotchas
 

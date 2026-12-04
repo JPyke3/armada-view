@@ -21,8 +21,8 @@ A launched app fills the bottom panel above a Home and Overview strip. The game 
 Preconditions:
 
 - `cargo xtask ci` runs the in-process session tests. It does not open this screen.
-- The protocol smoke needs a Gamescope binary built with the app-session patches, plus Xwayland, Vulkan, and FFmpeg. It does not use the host display.
-- The iced dock, Overview, and strip need that Gamescope or a device. `cargo xtask drive` has no fixture for them.
+- The protocol smoke needs a Gamescope binary built with the app-session patches, plus Xwayland, Vulkan, and FFmpeg. It uses stand-in clients on a private display, not Armada View or the host display.
+- To exercise Armada View's dock, Overview, and strip together, use native Armada View on a device with the patched, opted-in bottom Gamescope and direct Wayland apps. `cargo xtask drive` has no fixture for them.
 
 - **Ordering and touch targets.** Run `cargo xtask ci`. Its tests check browse order, which app stays selected as others close, the Home and Overview corner targets, and the protocol client against a stand-in socket.
 - **Compositor protocol.** Run `python3 scripts/verify-app-sessions.py smoke --gamescope <path>`. It prints `Private Gamescope app-session smoke passed.` and writes captures under `target/verify-evidence/`.
@@ -30,7 +30,7 @@ Preconditions:
 
 ## Gotchas
 
-- Xvfb has no `armada_session_manager_v1`. The Apps recorder stops at `COULD NOT OPEN ON BOTTOM SCREEN` and never shows the dock.
+- Xvfb has no `armada_session_manager_v1`. The Apps segment of the recorder shows `COULD NOT OPEN ON BOTTOM SCREEN` instead of opening an app, so the walkthrough never shows the dock.
 - The patch check needs Armada's Gamescope tree. A missing tree is not a failure of this shell.
 - The strip's Home and Overview buttons take touch. Mouse input is not routed to the strip.
 - Close sends a normal window close. Answer a save dialog in the app. The dock entry remains until the window unmaps.

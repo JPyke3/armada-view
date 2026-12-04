@@ -10,7 +10,7 @@ Performance shows frame pacing, CPU and GPU, memory, and battery on the bottom s
 ## How to get to it (user POV)
 
 - Tap **Open controls**, then **Performance** in the footer. Switch sections in the Performance screen.
-- To see the frame pacing chart on a device, run a game with the MangoHUD feed enabled.
+- To see the frame pacing chart on a device, run a game with [per-game MangoHUD CSV logging or the optional MangoApp exporter](../../../../README.md#performance-overlay). Enabling the HUD alone does not supply frame data to Armada View.
 
 ## Driving it with the redesign recorder
 
