@@ -3,7 +3,7 @@ mod touch;
 
 use crate::scroll;
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
-use crate::Message;
+use crate::{inside_flatpak, Message};
 use freedesktop_desktop_entry::{default_paths, DesktopEntry, Iter};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
@@ -453,10 +453,6 @@ fn installed() -> Vec<AppTile> {
         .collect();
     apps.sort_by_cached_key(|app| app.name.to_lowercase());
     apps
-}
-
-fn inside_flatpak() -> bool {
-    Path::new("/.flatpak-info").is_file()
 }
 
 fn entries(locales: &[String]) -> impl Iterator<Item = DesktopEntry> + '_ {

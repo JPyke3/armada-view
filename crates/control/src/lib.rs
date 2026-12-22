@@ -10,7 +10,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub const SYSTEM_SOCKET: &str = "/run/armada/view-control.sock";
+pub const SYSTEM_SOCKET: &str = "/run/armada/view/control.sock";
 
 const MAX_FRAME: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(70);

@@ -1,6 +1,6 @@
 # Armada View companion protocol
 
-The companion listens on the Linux Unix stream socket `/run/armada/view-control.sock`. `Client::system()` uses that path. `Client::at(path)` selects a separate socket for tests and fixtures. The root-only `/run/armada/control.sock` is unchanged.
+The companion listens on the Linux Unix stream socket `/run/armada/view/control.sock`. `Client::system()` uses that path. `Client::at(path)` selects a separate socket for tests and fixtures. The image keeps a symlink at `/run/armada/view-control.sock` for older clients. The root-only `/run/armada/control.sock` is unchanged.
 
 ## Request and response
 

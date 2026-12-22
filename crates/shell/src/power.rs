@@ -15,12 +15,12 @@ impl Monitor {
         let Host::Secondary(state) = host else {
             return None;
         };
-        let runtime = std::env::var_os("ARMADA_VIEW_POWER_DIR")?;
-        Some(Self::new(
-            runtime.into(),
-            Path::new("/sys/class"),
-            &state.panel,
-        ))
+        let runtime = std::env::var_os("ARMADA_VIEW_POWER_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/run/armada/view"));
+        runtime
+            .is_dir()
+            .then(|| Self::new(runtime, Path::new("/sys/class"), &state.panel))
     }
 
     fn new(runtime: PathBuf, sys: &Path, panel: &SecondaryPanel) -> Self {
@@ -49,8 +49,7 @@ impl Monitor {
         let Host::Secondary(state) = host else {
             return false;
         };
-        let sleeping = self.runtime.join("suspend.active").exists()
-            || self.runtime.join("fake-suspend.active").exists();
+        let sleeping = self.runtime.join("suspend.active").exists();
         state.system = if sleeping {
             SystemPower::Suspended
         } else {
@@ -125,10 +124,10 @@ mod tests {
         fs::write(backlight.join("bl_power"), "4\n").unwrap();
         monitor.poll(&mut host);
         assert_eq!(visible(&host), VisiblePhase::OutputDark);
-        fs::write(root.join("fake-suspend.active"), "").unwrap();
+        fs::write(root.join("suspend.active"), "").unwrap();
         monitor.poll(&mut host);
         assert_eq!(visible(&host), VisiblePhase::Suspended);
-        fs::remove_file(root.join("fake-suspend.active")).unwrap();
+        fs::remove_file(root.join("suspend.active")).unwrap();
         fs::write(backlight.join("bl_power"), "0\n").unwrap();
         fs::write(panel.join("dpms"), "Off\n").unwrap();
         monitor.poll(&mut host);

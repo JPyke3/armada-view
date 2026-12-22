@@ -45,6 +45,10 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+fn inside_flatpak() -> bool {
+    Path::new("/.flatpak-info").is_file()
+}
+
 fn main() -> iced::Result {
     if std::env::args_os().nth(1).as_deref() == Some("--version".as_ref()) {
         println!("Armada View {}", env!("CARGO_PKG_VERSION"));

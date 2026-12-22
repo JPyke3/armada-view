@@ -74,6 +74,8 @@ flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flath
 flatpak install --user --bundle ./armada-view-aarch64.flatpak
 ```
 
+On R1, Flatpak reads the highlighted tile and sleep state from `/run/armada/view`. It uses Steam’s `RunningAppID` to identify the running game because host process IDs are private to the host.
+
 Read the device profile on the host and pass it to Flatpak when you launch the app.
 
 ```sh

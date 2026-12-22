@@ -12,7 +12,7 @@ pub fn running_app(
     _proc_root: Option<&Path>,
 ) -> Result<Selection, String> {
     #[cfg(target_os = "linux")]
-    {
+    if !crate::inside_flatpak() {
         let path = steam_root.join("logs/gameprocess_log.txt");
         match read_log_tail(&path) {
             Ok(Some((log, partial_start))) => {
@@ -146,7 +146,7 @@ pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Focus>> {
 
     iced::stream::channel(1, |mut output| async move {
         let path = std::env::var_os("ARMADA_VIEW_STEAM_FOCUS")
-            .unwrap_or_else(|| "/run/armada/view-focus".into());
+            .unwrap_or_else(|| "/run/armada/view/focus".into());
         let mut previous = None;
         loop {
             let focus = read_focus(Path::new(&path));
