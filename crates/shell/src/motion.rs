@@ -1,4 +1,4 @@
-use iced::advanced::widget::{Operation, Tree};
+use iced::advanced::widget::{tree, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
 use iced::{event, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 use std::time::{Duration, Instant};
@@ -92,6 +92,10 @@ struct Slide<'a, Message> {
 }
 
 impl<Message> Widget<Message, Theme, Renderer> for Slide<'_, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Slide<'static, ()>>()
+    }
+
     fn size(&self) -> Size<Length> {
         self.content.as_widget().size()
     }
@@ -227,4 +231,17 @@ impl<Message> Slide<'_, Message> {
 
 fn child(layout: Layout<'_>) -> Layout<'_> {
     layout.children().next().unwrap()
+}
+
+#[test]
+fn opening_and_reopening_a_slide_rebuilds_the_placeholder() {
+    let placeholder: Element<'_, ()> = iced::widget::Space::new(1, 1).into();
+    let sheet: Element<'_, ()> = slide(iced::widget::Space::new(1, 1), Vector::ZERO);
+    let mut tree = Tree::new(placeholder.as_widget());
+    for _ in 0..2 {
+        tree.diff(sheet.as_widget());
+        assert_eq!(tree.children.len(), 1);
+        tree.diff(placeholder.as_widget());
+        assert!(tree.children.is_empty());
+    }
 }
