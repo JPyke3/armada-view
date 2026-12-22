@@ -20,8 +20,7 @@ const IO_TIMEOUT: Duration = Duration::from_secs(70);
 #[serde(rename_all = "snake_case")]
 pub enum Method {
     GetConfig,
-    GetInstalledGames,
-    SavePowerConfig,
+    SavePowerProfile,
     SetSwipeGesturesEnabled,
     SetSshEnabled,
     SetGyroEnabled,
@@ -35,6 +34,7 @@ pub enum Method {
     SavePanel,
     SetBottomScreenEnabled,
     SetBottomScreenBrightness,
+    SetBottomScreenBrightnessSync,
     GetBottomScreenActive,
     SetDesktopMode,
     SetSleepMode,

@@ -405,22 +405,18 @@ fn title_case(key: &str) -> String {
     first.to_uppercase().chain(chars).collect()
 }
 
-pub(super) fn patch_power(
-    mut config: Value,
+pub(super) fn patch_power_profile(
+    config: &Value,
     profile: &str,
     edit: PowerEdit,
     value: Value,
 ) -> Result<Value, &'static str> {
     let invalid = "The available power options changed. Reopen Power profiles and try again.";
     let power = &config["power"];
-    if !PROFILES.iter().all(|p| power["profiles"][*p].is_object())
-        || !power["profiles"][profile].is_object()
-        || !power["general"].is_object()
-        || !power["underclocks"].is_object()
-    {
+    if !power["profiles"][profile].is_object() {
         return Err(invalid);
     }
-    let policy_keys = cpu_policies(&config)
+    let policy_keys = cpu_policies(config)
         .filter_map(|policy| {
             policy["id"]
                 .as_u64()
@@ -446,7 +442,7 @@ pub(super) fn patch_power(
         }
         PowerEdit::Underclock => {
             let level = value.as_str().ok_or(invalid)?;
-            let choices = presets(&config).ok_or(invalid)?;
+            let choices = presets(config).ok_or(invalid)?;
             if !matches!(level, "none" | "custom") && !choices.contains_key(level) {
                 return Err(invalid);
             }
@@ -458,7 +454,7 @@ pub(super) fn patch_power(
             }
         }
         PowerEdit::Cpu(id) => {
-            let policy = cpu_policies(&config)
+            let policy = cpu_policies(config)
                 .find(|policy| policy["id"].as_u64() == Some(id))
                 .ok_or(invalid)?;
             if !policy["khz"]
@@ -467,7 +463,7 @@ pub(super) fn patch_power(
             {
                 return Err(invalid);
             }
-            if presets(&config).is_some() {
+            if presets(config).is_some() {
                 next["cpu_underclock"] = json!("custom");
             }
             next[format!("cpu_max_policy{id}")] = value;
@@ -506,7 +502,43 @@ pub(super) fn patch_power(
         }
         _ => return Err(invalid),
     }
-    let power = &mut config["power"];
-    power["profiles"][profile] = next;
-    Ok(power.take())
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_edit_returns_only_the_selected_profile() {
+        let current = json!({
+            "label": "Balanced",
+            "fan_curve": "quiet",
+            "cpu_governor": "schedutil",
+            "cpu_underclock": "none",
+            "cpu_max": "1.00",
+            "cpu_max_policy0": 1804800,
+            "gpu_min": "0.50",
+            "gpu_max": "1.00",
+            "gpu_min_mhz": 680,
+            "gpu_max_mhz": 900
+        });
+        let config = json!({
+            "power": {"profiles": {"balanced": current, "eco": {"fan_curve": "other"}}},
+            "powerDefaults": {"profiles": {"balanced": current}},
+            "freqLimits": {"gpuMhz": [430, 680, 900], "cpuPolicies": [{"id": 0, "khz": [1804800]}]}
+        });
+        let mut expected = current.clone();
+        expected["gpu_max_mhz"] = json!(430);
+        expected["gpu_min_mhz"] = json!(430);
+        let edit = patch_power_profile(&config, "balanced", PowerEdit::GpuMax, json!(430));
+        assert_eq!(edit.unwrap(), expected);
+
+        let mut factory = current;
+        for key in ["cpu_max_policy0", "gpu_min_mhz", "gpu_max_mhz"] {
+            factory[key] = Value::Null;
+        }
+        let reset = patch_power_profile(&config, "balanced", PowerEdit::Reset, Value::Null);
+        assert_eq!(reset.unwrap(), factory);
+    }
 }

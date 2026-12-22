@@ -126,6 +126,7 @@ pub enum Scalar {
     Desktop,
     ChargingPwm,
     BottomSession,
+    BrightnessSync,
 }
 
 impl Scalar {
@@ -142,6 +143,7 @@ impl Scalar {
             Self::Desktop => Method::SetDesktopMode,
             Self::ChargingPwm => Method::SetChargingFanPwm,
             Self::BottomSession => Method::SetBottomScreenEnabled,
+            Self::BrightnessSync => Method::SetBottomScreenBrightnessSync,
         }
     }
 
@@ -158,6 +160,7 @@ impl Scalar {
             Self::Desktop => &["desktopMode"],
             Self::ChargingPwm => &["chargingFanPwm"],
             Self::BottomSession => &["bottomScreenEnabled"],
+            Self::BrightnessSync => &["bottomScreenBrightnessSync"],
         }
     }
 
@@ -393,11 +396,22 @@ impl SettingsUi {
         }
     }
 
+    fn bottom_brightness_available(&self) -> bool {
+        self.flag("bottomScreenBrightnessSupported") && self.flag("bottomScreenActive")
+    }
+
     fn bottom_brightness(&self) -> Option<u16> {
-        if !self.flag("bottomScreenBrightnessSupported") || !self.flag("bottomScreenActive") {
+        if !self.bottom_brightness_available() || self.flag("bottomScreenBrightnessSync") {
             return None;
         }
         brightness_value(&self.config["bottomScreenBrightness"])
+    }
+
+    fn charging_fan_pwm(&self) -> Option<u8> {
+        self.flag("chargingFanSupported")
+            .then(|| self.scalar(Scalar::ChargingPwm).as_u64())
+            .flatten()
+            .and_then(|pwm| u8::try_from(pwm).ok())
     }
 
     fn light_write_queued(&self) -> bool {
@@ -461,15 +475,11 @@ impl SettingsUi {
             return Task::none();
         }
         if self.page == Page::Group(Group::Game) && self.games.is_none() {
-            return self.request(Job::Games, |client| {
-                match client.call(Method::GetInstalledGames, Vec::new()) {
-                    Ok(games) if games.is_array() => Ok(games),
-                    Err(error @ Error::Locked(_)) => Err(error),
-                    _ => Ok(profiles::installed_games()),
-                }
-            });
+            return self.request(Job::Games, |_| Ok(profiles::installed_games()));
         }
-        if self.config.is_null() && !matches!(self.page, Page::Home | Page::Ambient | Page::Device)
+        if self.page == Page::Group(Group::Displays)
+            || (self.config.is_null()
+                && !matches!(self.page, Page::Home | Page::Ambient | Page::Device))
         {
             return self.read(Job::Config, Method::GetConfig);
         }
@@ -536,7 +546,9 @@ impl SettingsUi {
         }
         let result = result.and_then(|value| match job {
             Job::Config | Job::Power => {
-                if value.is_object() {
+                if value.is_object()
+                    && (job != Job::Power || value["power"]["profiles"].is_object())
+                {
                     let sleep_logs = self.config.get("sleepLogsEnabled").cloned();
                     self.config = value;
                     if let Some(sleep_logs) = sleep_logs {
@@ -623,6 +635,9 @@ impl SettingsUi {
         }
         if job == Job::Games {
             return self.load();
+        }
+        if job == Job::Scalar(Scalar::BrightnessSync) {
+            return self.read(Job::Config, Method::GetConfig);
         }
         Task::none()
     }
@@ -828,15 +843,8 @@ impl SettingsUi {
             }
             Action::FanSave => {
                 if let Some(fans) = self.cooling.as_ref().filter(|fans| fans.dirty()) {
-                    let (baseline, args) = (fans.confirmed_args(), fans.args());
-                    return self.request(Job::SaveFans, move |client| {
-                        let before = client.call(Method::GetFansState, Vec::new())?;
-                        let current = cooling::Cooling::parse(before, None).map_err(Error::Failed)?;
-                        if current.confirmed_args() != baseline {
-                            return Err(Error::Failed("Cooling changed in another editor. Your draft is intact. Revert and reopen Settings to read the new values.".into()));
-                        }
-                        client.call(Method::SaveFanCurves, args)
-                    });
+                    let changes = fans.changes();
+                    return self.request(Job::SaveFans, move |client| changes.save(client));
                 }
             }
             Action::FanRevert | Action::FanDiscard => {
@@ -871,6 +879,7 @@ impl SettingsUi {
 
     fn edit_brightness(&mut self, value: u16) -> Task<Message> {
         if !matches!(self.modal, Some(Modal::Brightness))
+            || self.bottom_brightness().is_none()
             || !(MIN_BOTTOM_BRIGHTNESS..=100).contains(&value)
         {
             return Task::none();
@@ -924,7 +933,11 @@ impl SettingsUi {
     }
 
     fn set_scalar(&mut self, scalar: Scalar, value: Value) -> Task<Message> {
-        if !self.enabled() || !scalar.accepts(&value) {
+        if !self.enabled()
+            || !scalar.accepts(&value)
+            || (scalar == Scalar::BrightnessSync && !self.bottom_brightness_available())
+            || (scalar == Scalar::ChargingPwm && self.charging_fan_pwm().is_none())
+        {
             return Task::none();
         }
         self.send(Job::Scalar(scalar), scalar.method(), vec![value])
@@ -1010,9 +1023,9 @@ impl SettingsUi {
         };
         self.request(Job::Power, move |client| {
             let fresh = client.call(Method::GetConfig, Vec::new())?;
-            let power = profiles::patch_power(fresh, &profile, edit, value)
+            let data = profiles::patch_power_profile(&fresh, &profile, edit, value)
                 .map_err(|message| Error::Failed(message.into()))?;
-            client.call(Method::SavePowerConfig, vec![power])
+            client.call(Method::SavePowerProfile, vec![json!(profile), data])
         })
     }
 
@@ -1216,6 +1229,15 @@ impl SettingsUi {
             }
         }
         if !self.config.is_null() {
+            if self.bottom_brightness_available() {
+                if let Some(toggle) = self.scalar_toggle(
+                    Icon::Sun,
+                    "Sync bottom brightness with Steam",
+                    Scalar::BrightnessSync,
+                ) {
+                    body = body.push(toggle);
+                }
+            }
             body = body.push(ui::entry(
                 Icon::Gauge,
                 "Refresh calibration",
@@ -1490,4 +1512,64 @@ fn device(host: &SecondaryState, size: Size) -> ui::Ui<'_> {
     ]
     .spacing(8)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn brightness_sync_hides_manual_edits_and_restores_the_reported_level() {
+        let mut settings = SettingsUi {
+            page: Page::Group(Group::Displays),
+            config: json!({
+                "bottomScreenBrightnessSupported": true,
+                "bottomScreenActive": true,
+                "bottomScreenBrightnessSync": true,
+                "bottomScreenBrightness": 65
+            }),
+            ..SettingsUi::default()
+        };
+        let _ = settings.update(Action::Show(Modal::Brightness));
+        let _ = settings.update(Action::BrightnessEdit(44));
+        assert!(settings.modal.is_none());
+        assert!(!settings.light_write_queued());
+
+        let _ = settings.update(Action::Set(Scalar::BrightnessSync, json!(false)));
+        let _ = settings.apply_reply(settings.generation, Reply(Ok(json!(false)), false));
+        let mut restored = settings.config.clone();
+        restored["bottomScreenBrightness"] = json!(58);
+        let _ = settings.apply_reply(settings.generation, Reply(Ok(restored), false));
+        let _ = settings.update(Action::Show(Modal::Brightness));
+        assert_eq!(settings.bottom_brightness(), Some(58));
+        assert_eq!(*settings.brightness.as_ref().unwrap().value(), 58);
+
+        let _ = settings.update(Action::BrightnessEdit(44));
+        let _ = settings.apply_reply(
+            settings.generation,
+            Reply(Err("Brightness was rejected".into()), false),
+        );
+        let editor = settings.brightness.as_ref().unwrap();
+        assert!(editor.failed);
+        assert_eq!(*editor.value(), 58);
+        assert_eq!(settings.bottom_brightness(), Some(58));
+    }
+
+    #[test]
+    fn charging_fan_requires_the_reported_capability() {
+        let mut settings = SettingsUi {
+            config: json!({"cpuDeviceClass": "SM8550", "chargingFanPwm": 51}),
+            ..SettingsUi::default()
+        };
+        assert_eq!(settings.charging_fan_pwm(), None);
+        settings.config["chargingFanSupported"] = json!(false);
+        let _ = settings.update(Action::Set(Scalar::ChargingPwm, json!(105)));
+        assert!(!settings.busy());
+
+        settings.config["chargingFanSupported"] = json!(true);
+        assert_eq!(settings.charging_fan_pwm(), Some(51));
+        let _ = settings.update(Action::Set(Scalar::ChargingPwm, json!(105)));
+        let _ = settings.apply_reply(settings.generation, Reply(Ok(json!(105)), false));
+        assert_eq!(settings.charging_fan_pwm(), Some(105));
+    }
 }

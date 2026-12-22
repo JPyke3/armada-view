@@ -1,4 +1,5 @@
 use super::{drag, ui, Action, Modal, SettingsUi};
+use armada_control_client::{Client, Error, Method};
 use iced::widget::{column, container, row, text_input, Space};
 use iced::{
     alignment::{Horizontal, Vertical},
@@ -12,20 +13,23 @@ use std::collections::BTreeMap;
 struct Curve {
     label: String,
     points: Vec<(i16, u8)>,
+    response: Response,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
 struct Response {
     ramp_up: u8,
     ramp_down: u8,
-    smoothing: f32,
+    smoothing: f64,
     min_pwm: u8,
 }
 
-#[derive(Clone, PartialEq)]
-struct Draft {
-    curves: BTreeMap<String, Curve>,
-    response: Response,
+type Curves = BTreeMap<String, Curve>;
+
+pub(super) struct FanChanges {
+    saved: Curves,
+    upserts: Curves,
+    deleted: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -34,10 +38,12 @@ struct Profile {
     fan_curve: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct WireCurve {
     label: String,
     curve: String,
+    #[serde(flatten)]
+    response: Response,
 }
 
 #[derive(Deserialize)]
@@ -45,17 +51,15 @@ struct WireCurve {
 struct WireFans {
     fan_curves: BTreeMap<String, WireCurve>,
     factory_fan_curves: BTreeMap<String, WireCurve>,
-    fan_settings: Response,
-    factory_fan_settings: Response,
     profiles: BTreeMap<String, Profile>,
     active_profile: String,
     current_temp: Option<f32>,
 }
 
 pub(super) struct Cooling {
-    saved: Draft,
-    draft: Draft,
-    factory: Draft,
+    saved: Curves,
+    draft: Curves,
+    factory: Curves,
     profiles: BTreeMap<String, Profile>,
     current_temp: Option<f32>,
     pub selected: String,
@@ -82,7 +86,7 @@ fn percent_pwm(percent: u16) -> u8 {
     ((percent.min(100) * 255 + 50) / 100) as u8
 }
 
-fn curves(data: BTreeMap<String, WireCurve>) -> Result<BTreeMap<String, Curve>, String> {
+fn curves(data: BTreeMap<String, WireCurve>) -> Result<Curves, String> {
     data.into_iter()
         .map(|(name, curve)| {
             let invalid = || {
@@ -104,15 +108,13 @@ fn curves(data: BTreeMap<String, WireCurve>) -> Result<BTreeMap<String, Curve>, 
                     Ok((temp, pwm))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            points.sort_unstable_by_key(|&(temp, _)| temp);
-            if points.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-                return Err(invalid());
-            }
+            points.sort_by_key(|&(temp, _)| temp);
             Ok((
                 name,
                 Curve {
                     label: curve.label,
                     points,
+                    response: curve.response,
                 },
             ))
         })
@@ -123,37 +125,25 @@ impl Cooling {
     pub(super) fn parse(value: Value, previous: Option<&Self>) -> Result<Self, String> {
         let wire: WireFans = serde_json::from_value(value)
             .map_err(|_| "Armada Control returned invalid cooling settings.".to_owned())?;
-        let saved = Draft {
-            curves: curves(wire.fan_curves)?,
-            response: wire.fan_settings,
-        };
-        let factory = Draft {
-            curves: curves(wire.factory_fan_curves)?,
-            response: wire.factory_fan_settings,
-        };
+        let saved = curves(wire.fan_curves)?;
+        let factory = curves(wire.factory_fan_curves)?;
         let preferred = previous.map(|old| old.selected.as_str()).or_else(|| {
             wire.profiles
                 .get(&wire.active_profile)
                 .map(|profile| profile.fan_curve.as_str())
         });
         let selected = preferred
-            .filter(|key| saved.curves.contains_key(*key))
+            .filter(|key| saved.contains_key(*key))
             .map(str::to_owned)
-            .or_else(|| saved.curves.keys().next().cloned())
+            .or_else(|| saved.keys().next().cloned())
             .unwrap_or_default();
         let point = previous
             .filter(|old| old.selected == selected)
             .map(|old| old.point)
             .or_else(|| {
-                Some(
-                    saved
-                        .curves
-                        .get(&selected)?
-                        .points
-                        .partition_point(|&(temp, _)| {
-                            f32::from(temp) < wire.current_temp.unwrap_or(0.0)
-                        }),
-                )
+                Some(saved.get(&selected)?.points.partition_point(|&(temp, _)| {
+                    f32::from(temp) < wire.current_temp.unwrap_or(0.0)
+                }))
             })
             .unwrap_or(0);
         let mut state = Self {
@@ -180,8 +170,8 @@ impl Cooling {
     pub(super) fn revert(&mut self) {
         self.draft = self.saved.clone();
         self.stop_original.clear();
-        if !self.draft.curves.contains_key(&self.selected) {
-            self.selected = self.draft.curves.keys().next().cloned().unwrap_or_default();
+        if !self.draft.contains_key(&self.selected) {
+            self.selected = self.draft.keys().next().cloned().unwrap_or_default();
         }
         self.sync_point();
     }
@@ -196,25 +186,33 @@ impl Cooling {
         curves_value(&self.draft)
     }
 
-    pub(super) fn confirmed_args(&self) -> [Value; 2] {
-        [curves_value(&self.saved), json!(self.saved.response)]
-    }
-
-    pub(super) fn args(&self) -> Vec<Value> {
-        let mut response = self.draft.response.clone();
-        response.min_pwm = self.floor();
-        vec![self.curves_value(), json!(response)]
+    pub(super) fn changes(&self) -> FanChanges {
+        FanChanges {
+            saved: self.saved.clone(),
+            upserts: self
+                .draft
+                .iter()
+                .filter(|(id, curve)| self.saved.get(*id) != Some(*curve))
+                .map(|(id, curve)| (id.clone(), curve.clone()))
+                .collect(),
+            deleted: self
+                .saved
+                .keys()
+                .filter(|id| !self.draft.contains_key(*id))
+                .cloned()
+                .collect(),
+        }
     }
 
     fn curve(&self) -> Option<&Curve> {
-        self.draft.curves.get(&self.selected)
+        self.draft.get(&self.selected)
     }
     fn curve_mut(&mut self) -> Option<&mut Curve> {
-        self.draft.curves.get_mut(&self.selected)
+        self.draft.get_mut(&self.selected)
     }
 
     pub(super) fn select(&mut self, key: String) {
-        if self.draft.curves.contains_key(&key) && key != self.selected {
+        if self.draft.contains_key(&key) && key != self.selected {
             self.selected = key;
             self.point = 0;
             self.sync_point();
@@ -237,16 +235,9 @@ impl Cooling {
         if i >= curve.points.len() {
             return;
         }
-        let low = i
-            .checked_sub(1)
-            .map_or(0, |j| (curve.points[j].0 + 1).max(0));
-        let high = curve
-            .points
-            .get(i + 1)
-            .map_or(120, |point| (point.0 - 1).min(120));
-        if low <= high {
-            curve.points[i] = (temp.clamp(low, high), pwm);
-        }
+        let low = i.checked_sub(1).map_or(-40, |j| curve.points[j].0);
+        let high = curve.points.get(i + 1).map_or(150, |point| point.0);
+        curve.points[i] = (temp.clamp(low, high), pwm);
         self.point = i;
         self.sync_point();
     }
@@ -256,8 +247,8 @@ impl Cooling {
             .trim()
             .parse::<i16>()
             .ok()
-            .filter(|n| (0..=120).contains(n))
-            .ok_or("Enter a temperature between 0 and 120 °C.")?;
+            .filter(|n| (-40..=150).contains(n))
+            .ok_or("Enter a temperature between -40 and 150 °C.")?;
         let pwm = self.exact[1]
             .trim()
             .parse::<u8>()
@@ -266,8 +257,8 @@ impl Cooling {
         let Some(curve) = self.curve_mut() else {
             return Ok(());
         };
-        if i.checked_sub(1).is_some_and(|i| temp <= curve.points[i].0)
-            || curve.points.get(i + 1).is_some_and(|point| temp >= point.0)
+        if i.checked_sub(1).is_some_and(|i| temp < curve.points[i].0)
+            || curve.points.get(i + 1).is_some_and(|point| temp > point.0)
         {
             return Err("Temperature must stay between the neighboring points.");
         }
@@ -282,13 +273,15 @@ impl Cooling {
             return;
         };
         let (temp, pwm) = curve.points[index];
-        let Some(new) = (0i16..=120)
+        let new = (0i16..=120)
             .filter(|n| curve.points.binary_search_by_key(n, |&(t, _)| t).is_err())
             .min_by_key(|&n| ((n - temp).abs(), n < temp))
-        else {
-            return;
+            .unwrap_or(temp);
+        let i = if new == temp {
+            index + 1
+        } else {
+            curve.points.partition_point(|&(t, _)| t < new)
         };
-        let i = curve.points.partition_point(|&(t, _)| t < new);
         curve.points.insert(i, (new, pwm));
         self.point = i;
         self.sync_point();
@@ -303,8 +296,8 @@ impl Cooling {
     }
 
     pub(super) fn reset_points(&mut self) {
-        if let Some(factory) = self.factory.curves.get(&self.selected) {
-            if let Some(curve) = self.draft.curves.get_mut(&self.selected) {
+        if let Some(factory) = self.factory.get(&self.selected) {
+            if let Some(curve) = self.draft.get_mut(&self.selected) {
                 curve.points = factory.points.clone();
             }
             self.stop_original.remove(&self.selected);
@@ -313,9 +306,9 @@ impl Cooling {
     }
 
     pub(super) fn deletable(&self) -> bool {
-        self.draft.curves.len() > 1
+        self.draft.len() > 1
             && self.curve().is_some()
-            && !self.factory.curves.contains_key(&self.selected)
+            && !self.factory.contains_key(&self.selected)
             && !self
                 .profiles
                 .values()
@@ -324,9 +317,9 @@ impl Cooling {
 
     pub(super) fn delete(&mut self) {
         if self.deletable() {
-            self.draft.curves.remove(&self.selected);
+            self.draft.remove(&self.selected);
             self.stop_original.remove(&self.selected);
-            self.selected = self.draft.curves.keys().next().cloned().unwrap_or_default();
+            self.selected = self.draft.keys().next().cloned().unwrap_or_default();
             self.point = 0;
             self.sync_point();
         }
@@ -346,18 +339,12 @@ impl Cooling {
         if !key.starts_with(|ch: char| ch.is_ascii_lowercase()) {
             return Err("Start the curve name with a letter.");
         }
-        if self.draft.curves.contains_key(&key) {
+        if self.draft.contains_key(&key) {
             return Err("A curve with this name already exists.");
         }
-        let curve = Curve {
-            label: label.to_owned(),
-            points: self
-                .curve()
-                .ok_or("Select a base curve first.")?
-                .points
-                .clone(),
-        };
-        self.draft.curves.insert(key.clone(), curve);
+        let mut curve = self.curve().ok_or("Select a base curve first.")?.clone();
+        curve.label = label.to_owned();
+        self.draft.insert(key.clone(), curve);
         self.select(key);
         self.name.clear();
         Ok(())
@@ -372,30 +359,19 @@ impl Cooling {
             .map(|&(temp, _)| temp)
     }
 
-    fn stopped(&self) -> bool {
-        self.draft
-            .curves
-            .values()
-            .any(|curve| curve.points[0].1 == 0)
-    }
-
     fn floor(&self) -> u8 {
-        if self.stopped() {
-            0
-        } else {
-            self.draft.response.min_pwm
-        }
+        self.curve()
+            .filter(|curve| curve.points[0].1 > 0)
+            .map_or(0, |curve| curve.response.min_pwm)
     }
 
     pub(super) fn toggle_stop(&mut self) {
         if self.stop_temp().is_some() {
             let restored = self.stop_original.remove(&self.selected);
-            let fallback = self.factory.response.min_pwm.max(51);
             if let Some(curve) = self.curve_mut() {
-                curve.points = restored.unwrap_or_else(|| restored_points(&curve.points, fallback));
-            }
-            if !self.stopped() && self.draft.response.min_pwm == 0 {
-                self.draft.response.min_pwm = self.factory.response.min_pwm;
+                curve.points = restored.unwrap_or_else(|| {
+                    restored_points(&curve.points, curve.response.min_pwm.max(51))
+                });
             }
             self.sync_point();
         } else {
@@ -404,30 +380,28 @@ impl Cooling {
     }
 
     pub(super) fn lower_floor(&mut self) {
-        if let Some(minimum) = self
-            .curve()
-            .and_then(|curve| curve.points.iter().map(|p| p.1).min())
-        {
-            self.draft.response.min_pwm = self.draft.response.min_pwm.min(minimum);
+        if let Some(curve) = self.curve_mut() {
+            let minimum = curve.points.iter().map(|p| p.1).min().unwrap();
+            curve.response.min_pwm = curve.response.min_pwm.min(minimum);
         }
     }
 
     pub(super) fn set_field(&mut self, field: FanField, value: u16) {
+        let Some(curve) = self.draft.get_mut(&self.selected) else {
+            return;
+        };
         match field {
-            FanField::Floor => self.draft.response.min_pwm = percent_pwm(value),
-            FanField::RampUp => self.draft.response.ramp_up = value.clamp(1, 255) as u8,
-            FanField::RampDown => self.draft.response.ramp_down = value.clamp(1, 255) as u8,
-            FanField::Smoothing => self.draft.response.smoothing = f32::from(value.min(99)) / 100.0,
+            FanField::Floor => curve.response.min_pwm = percent_pwm(value),
+            FanField::RampUp => curve.response.ramp_up = value.clamp(1, 255) as u8,
+            FanField::RampDown => curve.response.ramp_down = value.clamp(1, 255) as u8,
+            FanField::Smoothing => curve.response.smoothing = f64::from(value.min(99)) / 100.0,
             FanField::StopTemp => {
-                let Some(curve) = self.curve() else {
-                    return;
-                };
                 let base = self
                     .stop_original
                     .get(&self.selected)
                     .cloned()
                     .unwrap_or_else(|| {
-                        restored_points(&curve.points, self.factory.response.min_pwm.max(51))
+                        restored_points(&curve.points, curve.response.min_pwm.max(51))
                     });
                 let temp = value.min(119) as i16;
                 let mut points = base
@@ -442,18 +416,35 @@ impl Cooling {
                     points.push(((temp + 10).min(120), base.last().map_or(51, |p| p.1).max(1)));
                 }
                 self.stop_original.insert(self.selected.clone(), base);
-                if let Some(curve) = self.curve_mut() {
-                    curve.points = points;
-                }
+                curve.points = points;
                 self.sync_point();
             }
         }
     }
 }
 
-fn curves_value(draft: &Draft) -> Value {
-    let curves = draft
-        .curves
+impl FanChanges {
+    pub(super) fn save(self, client: Client) -> Result<Value, Error> {
+        let before = client.call(Method::GetFansState, Vec::new())?;
+        let current = Cooling::parse(before, None).map_err(Error::Failed)?;
+        if self
+            .upserts
+            .keys()
+            .chain(&self.deleted)
+            .any(|id| current.saved.get(id) != self.saved.get(id))
+        {
+            return Err(Error::Failed("An edited curve changed in another editor. Your draft is intact. Revert and reopen Settings to read the new values.".into()));
+        }
+        client.call(Method::SaveFanCurves, self.args())
+    }
+
+    fn args(&self) -> Vec<Value> {
+        vec![curves_value(&self.upserts), json!(self.deleted)]
+    }
+}
+
+fn curves_value(curves: &Curves) -> Value {
+    let curves = curves
         .iter()
         .map(|(key, curve)| {
             let points = curve
@@ -462,7 +453,14 @@ fn curves_value(draft: &Draft) -> Value {
                 .map(|(temp, pwm)| format!("{temp}:{pwm}"))
                 .collect::<Vec<_>>()
                 .join(",");
-            (key.clone(), json!({"label": curve.label, "curve": points}))
+            (
+                key.clone(),
+                json!(WireCurve {
+                    label: curve.label.clone(),
+                    curve: points,
+                    response: curve.response.clone(),
+                }),
+            )
         })
         .collect::<serde_json::Map<_, _>>();
     Value::Object(curves)
@@ -534,7 +532,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             .push(ui::entry(
                 ui::Icon::Gauge,
                 "Fan response",
-                "Shared across profiles",
+                &curve.label,
                 Some(Action::Show(Modal::FanOptions)),
             ));
     } else {
@@ -543,27 +541,15 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
             "The device did not report any editable curves.",
         ));
     }
-    if let Some(pwm) = settings
-        .config
-        .get("chargingFanPwm")
-        .and_then(Value::as_u64)
-        .and_then(|n| u8::try_from(n).ok())
-    {
-        if settings
-            .config
-            .get("cpuDeviceClass")
-            .and_then(Value::as_str)
-            .is_some_and(|soc| !soc.eq_ignore_ascii_case("sm8250"))
-        {
-            body = body.push(ui::entry(
-                ui::Icon::Fan,
-                "Minimum charging fan speed",
-                format!("{}%", pwm_percent(pwm)),
-                settings
-                    .enabled()
-                    .then_some(Action::Show(Modal::ChargingFan)),
-            ));
-        }
+    if let Some(pwm) = settings.charging_fan_pwm() {
+        body = body.push(ui::entry(
+            ui::Icon::Fan,
+            "Minimum charging fan speed",
+            format!("{}%", pwm_percent(pwm)),
+            settings
+                .enabled()
+                .then_some(Action::Show(Modal::ChargingFan)),
+        ));
     }
     if state.dirty() {
         body = body.push(ui::entry(
@@ -684,54 +670,219 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
     };
     let ready = !settings.busy();
     match modal {
-        Modal::FanCurves => ui::modal("Fan curve", ui::list(column(state.draft.curves.iter().map(|(key, curve)| {
-            ui::entry(ui::Icon::Radio(state.selected == *key), &curve.label, "", Some(Action::FanSelectCurve(key.clone())))
-        })))),
+        Modal::FanCurves => ui::modal(
+            "Fan curve",
+            ui::list(column(state.draft.iter().map(|(key, curve)| {
+                ui::entry(
+                    ui::Icon::Radio(state.selected == *key),
+                    &curve.label,
+                    "",
+                    Some(Action::FanSelectCurve(key.clone())),
+                )
+            }))),
+        ),
         Modal::FanOptions => {
-            let settings = &state.draft.response;
-            let mut options = column![ui::section(ui::Icon::Fan, "CURVE"),
-                ui::entry(ui::Icon::Fan, "Choose curve", &curve.label, Some(Action::Show(Modal::FanCurves))),
-                ui::toggle(ui::Icon::Fan, "Fan stop", state.stop_temp().is_some(), ready.then_some(Action::FanToggleStop)),
-            ].spacing(9);
-            if let Some(temp) = state.stop_temp() {
-                options = options.push(setting("Stop until", temp.clamp(0, 119) as u16, 0, 119, " °C", ready, |v| Action::FanSet(FanField::StopTemp, v)));
+            let response = &curve.response;
+            let stop_temp = state.stop_temp();
+            let mut options = column![
+                ui::section(ui::Icon::Fan, "CURVE"),
+                ui::entry(
+                    ui::Icon::Fan,
+                    "Choose curve",
+                    &curve.label,
+                    Some(Action::Show(Modal::FanCurves))
+                ),
+                ui::toggle(
+                    ui::Icon::Fan,
+                    "Fan stop",
+                    stop_temp.is_some(),
+                    ready.then_some(Action::FanToggleStop)
+                ),
+            ]
+            .spacing(9);
+            if let Some(temp) = stop_temp {
+                options = options.push(setting(
+                    "Stop until",
+                    temp.clamp(0, 119) as u16,
+                    0,
+                    119,
+                    " °C",
+                    ready,
+                    |v| Action::FanSet(FanField::StopTemp, v),
+                ));
             }
-            options = options.push(ui::section(ui::Icon::Gauge, "SHARED FAN RESPONSE"))
-                .push(setting("Minimum fan speed", pwm_percent(state.floor()), 0, 100, "%", ready && !state.stopped(), |v| Action::FanSet(FanField::Floor, v)));
-            if state.stopped() { options = options.push(ui::note("A curve has fan stop enabled. The shared minimum is 0%.")); }
-            options = options.push(setting("Ramp up per tick", settings.ramp_up.into(), 1, 255, " PWM", ready, |v| Action::FanSet(FanField::RampUp, v)))
-                .push(setting("Ramp down per tick", settings.ramp_down.into(), 1, 255, " PWM", ready, |v| Action::FanSet(FanField::RampDown, v)))
-                .push(setting("Smoothing", (settings.smoothing * 100.0).round() as u16, 0, 99, "%", ready, |v| Action::FanSet(FanField::Smoothing, v)))
+            options = options
+                .push(ui::section(ui::Icon::Gauge, "FAN RESPONSE"))
+                .push(setting(
+                    "Minimum fan speed",
+                    pwm_percent(state.floor()),
+                    0,
+                    100,
+                    "%",
+                    ready && stop_temp.is_none(),
+                    |v| Action::FanSet(FanField::Floor, v),
+                ))
+                .push(setting(
+                    "Ramp up per tick",
+                    response.ramp_up.into(),
+                    1,
+                    255,
+                    " PWM",
+                    ready,
+                    |v| Action::FanSet(FanField::RampUp, v),
+                ))
+                .push(setting(
+                    "Ramp down per tick",
+                    response.ramp_down.into(),
+                    1,
+                    255,
+                    " PWM",
+                    ready,
+                    |v| Action::FanSet(FanField::RampDown, v),
+                ))
+                .push(setting(
+                    "Smoothing",
+                    (response.smoothing * 100.0).round() as u16,
+                    0,
+                    99,
+                    "%",
+                    ready,
+                    |v| Action::FanSet(FanField::Smoothing, v),
+                ))
                 .push(ui::section(ui::Icon::Layers, "MANAGE CURVES"))
-                .push(ui::entry(ui::Icon::Copy, "Create a copy", "", ready.then_some(Action::Show(Modal::FanCopy))))
-                .push(ui::entry(ui::Icon::Reset, "Reset factory points", "", (ready && state.factory.curves.contains_key(&state.selected)).then_some(Action::FanResetPoints)))
-                .push(ui::entry(ui::Icon::Trash, "Delete this curve", "", (ready && state.deletable()).then_some(Action::Show(Modal::FanDelete))));
-            if state.dirty() { options = options.push(ui::entry(ui::Icon::File, "Review draft", "Unsaved changes", Some(Action::Show(Modal::FanReview)))); }
+                .push(ui::entry(
+                    ui::Icon::Copy,
+                    "Create a copy",
+                    "",
+                    ready.then_some(Action::Show(Modal::FanCopy)),
+                ))
+                .push(ui::entry(
+                    ui::Icon::Reset,
+                    "Reset factory points",
+                    "",
+                    (ready && state.factory.contains_key(&state.selected))
+                        .then_some(Action::FanResetPoints),
+                ))
+                .push(ui::entry(
+                    ui::Icon::Trash,
+                    "Delete this curve",
+                    "",
+                    (ready && state.deletable()).then_some(Action::Show(Modal::FanDelete)),
+                ));
+            if state.dirty() {
+                options = options.push(ui::entry(
+                    ui::Icon::File,
+                    "Review draft",
+                    "Unsaved changes",
+                    Some(Action::Show(Modal::FanReview)),
+                ));
+            }
             ui::modal("Options", ui::list(options))
         }
         Modal::FanExact => {
-            let input = |i: usize, label| text_input(label, state.exact[i].as_str()).size(32).padding(18).on_input(move |input| ui::msg(Action::FanExactInput(i, input)));
+            let input = |i: usize, label| {
+                text_input(label, state.exact[i].as_str())
+                    .size(32)
+                    .padding(18)
+                    .on_input(move |input| ui::msg(Action::FanExactInput(i, input)))
+            };
             let below_floor = curve.points.iter().any(|&(_, pwm)| pwm < state.floor());
             let mut content = column![
-                row![ui::action("Previous point", (state.point > 0).then_some(Action::FanSelectPoint(state.point.saturating_sub(1)))),
-                    container(ui::section(ui::Icon::Aim, format!("POINT {} / {}", state.point + 1, curve.points.len()))).center_x(Fill),
-                    ui::action("Next point", (state.point + 1 < curve.points.len()).then_some(Action::FanSelectPoint(state.point + 1)))].align_y(Vertical::Center),
-                row![column![ui::muted("Temperature · °C"), input(0, "0–120 °C")].spacing(6), column![ui::muted("Speed · raw PWM"), input(1, "0–255 PWM")].spacing(6)].spacing(18),
-                row![ui::action("Apply point", ready.then_some(Action::FanSetExact)), ui::action("Add point", (ready && curve.points.len() < 121).then_some(Action::FanAddPoint)),
-                    ui::action("Remove point", (ready && curve.points.len() > 1).then_some(Action::FanRemovePoint))].spacing(12),
-            ].spacing(20);
+                row![
+                    ui::action(
+                        "Previous point",
+                        (state.point > 0)
+                            .then_some(Action::FanSelectPoint(state.point.saturating_sub(1)))
+                    ),
+                    container(ui::section(
+                        ui::Icon::Aim,
+                        format!("POINT {} / {}", state.point + 1, curve.points.len())
+                    ))
+                    .center_x(Fill),
+                    ui::action(
+                        "Next point",
+                        (state.point + 1 < curve.points.len())
+                            .then_some(Action::FanSelectPoint(state.point + 1))
+                    )
+                ]
+                .align_y(Vertical::Center),
+                row![
+                    column![ui::muted("Temperature · °C"), input(0, "-40–150 °C")].spacing(6),
+                    column![ui::muted("Speed · raw PWM"), input(1, "0–255 PWM")].spacing(6)
+                ]
+                .spacing(18),
+                row![
+                    ui::action("Apply point", ready.then_some(Action::FanSetExact)),
+                    ui::action("Add point", ready.then_some(Action::FanAddPoint)),
+                    ui::action(
+                        "Remove point",
+                        (ready && curve.points.len() > 1).then_some(Action::FanRemovePoint)
+                    )
+                ]
+                .spacing(12),
+            ]
+            .spacing(20);
             if below_floor {
-                content = content.push(ui::note("A point is below the shared fan floor.")).push(ui::action("Lower the fan floor", Some(Action::FanLowerFloor)));
+                content = content
+                    .push(ui::note("A point is below the curve’s fan floor."))
+                    .push(ui::action(
+                        "Lower the fan floor",
+                        ready.then_some(Action::FanLowerFloor),
+                    ));
             }
             ui::modal("Exact values", ui::list(content))
         }
-        Modal::FanCopy => ui::modal("Copy fan curve", column![ui::muted(format!("Base curve: {}", curve.label)),
-            text_input("New curve name", &state.name).size(32).padding(18).on_input(|value| ui::msg(Action::FanName(value))),
-            ui::action("Create copy", ready.then_some(Action::FanCopy))].spacing(18).into()),
-        Modal::FanDelete => ui::modal("Delete fan curve?", column![ui::muted(format!("Remove {} from the draft? It is not used by a power profile.", curve.label)),
-            ui::action("Delete curve", (ready && state.deletable()).then_some(Action::FanDelete))].spacing(18).into()),
-        Modal::FanReview => ui::modal("Review draft", column![ui::muted(if state.dirty() { "Save the edited curves and shared fan response together. Revert discards all edits." } else { "The draft matches the saved cooling settings." }),
-            row![ui::action("Save changes", (ready && state.dirty()).then_some(Action::FanSave)), ui::action("Revert draft", (ready && state.dirty()).then_some(Action::FanRevert))].spacing(14)].spacing(20).into()),
+        Modal::FanCopy => ui::modal(
+            "Copy fan curve",
+            column![
+                ui::muted(format!("Base curve: {}", curve.label)),
+                text_input("New curve name", &state.name)
+                    .size(32)
+                    .padding(18)
+                    .on_input(|value| ui::msg(Action::FanName(value))),
+                ui::action("Create copy", ready.then_some(Action::FanCopy))
+            ]
+            .spacing(18)
+            .into(),
+        ),
+        Modal::FanDelete => ui::modal(
+            "Delete fan curve?",
+            column![
+                ui::muted(format!(
+                    "Remove {} from the draft? It is not used by a power profile.",
+                    curve.label
+                )),
+                ui::action(
+                    "Delete curve",
+                    (ready && state.deletable()).then_some(Action::FanDelete)
+                )
+            ]
+            .spacing(18)
+            .into(),
+        ),
+        Modal::FanReview => ui::modal(
+            "Review draft",
+            column![
+                ui::muted(if state.dirty() {
+                    "Save curve points and response settings together. Revert discards all edits."
+                } else {
+                    "The draft matches the saved cooling settings."
+                }),
+                row![
+                    ui::action(
+                        "Save changes",
+                        (ready && state.dirty()).then_some(Action::FanSave)
+                    ),
+                    ui::action(
+                        "Revert draft",
+                        (ready && state.dirty()).then_some(Action::FanRevert)
+                    )
+                ]
+                .spacing(14)
+            ]
+            .spacing(20)
+            .into(),
+        ),
         _ => unreachable!(),
     }
 }
@@ -764,4 +915,92 @@ fn setting<'a>(
     ]
     .spacing(2)
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire_curve(label: &str, points: &str, ramp_up: u8) -> Value {
+        json!({
+            "label": label, "curve": points, "ramp_up": ramp_up,
+            "ramp_down": 6, "smoothing": 0.5, "min_pwm": 51
+        })
+    }
+
+    fn state() -> Cooling {
+        let quiet = wire_curve("Quiet", "0:51,40:100,40:80,90:255", 36);
+        let aggressive = wire_curve("Aggressive", "0:51,75:255", 48);
+        let custom = wire_curve("Custom", "0:51,80:255", 22);
+        Cooling::parse(
+            json!({
+                "fanCurves": {"quiet": quiet, "aggressive": aggressive, "custom": custom},
+                "factoryFanCurves": {"quiet": quiet, "aggressive": aggressive},
+                "profiles": {"balanced": {"label": "Balanced", "fan_curve": "quiet"}},
+                "activeProfile": "balanced",
+                "currentTemp": 40
+            }),
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn fan_saves_include_only_changed_curves_and_explicit_deletes() {
+        let mut state = state();
+        assert_eq!(state.selected, "quiet");
+        assert!(!state.dirty());
+        state.set_field(FanField::RampUp, 12);
+        state.name = "Quiet copy".into();
+        state.copy().unwrap();
+        state.select("custom".into());
+        state.delete();
+
+        assert_eq!(
+            state.changes().args(),
+            vec![
+                json!({
+                    "quiet": wire_curve("Quiet", "0:51,40:100,40:80,90:255", 12),
+                    "quiet_copy": wire_curve("Quiet copy", "0:51,40:100,40:80,90:255", 12)
+                }),
+                json!(["custom"])
+            ]
+        );
+        state.revert();
+        assert!(!state.dirty());
+        assert_eq!(state.changes().args(), vec![json!({}), json!([])]);
+    }
+
+    #[test]
+    fn fan_point_edits_preserve_order_at_repeated_temperatures() {
+        let mut state = state();
+        state.move_point(1, 45, 105);
+        assert_eq!(state.exact, ["40", "105"]);
+        state.point = 2;
+        state.exact = ["40".into(), "80".into()];
+        state.set_exact().unwrap();
+        state.exact[0] = "39".into();
+        assert!(state.set_exact().is_err());
+        state.point = 0;
+        state.exact = ["-40".into(), "51".into()];
+        state.set_exact().unwrap();
+        assert_eq!(
+            state.changes().args()[0]["quiet"]["curve"],
+            "-40:51,40:105,40:80,90:255"
+        );
+    }
+
+    #[test]
+    fn fan_stop_retains_the_curve_response_for_when_it_is_disabled() {
+        let mut state = state();
+        state.toggle_stop();
+        assert_eq!(state.floor(), 0);
+        assert_eq!(state.changes().args()[0]["quiet"]["min_pwm"], 51);
+        state.select("aggressive".into());
+        assert_eq!(state.floor(), 51);
+        state.select("quiet".into());
+        state.toggle_stop();
+        assert_eq!(state.floor(), 51);
+        assert!(!state.dirty());
+    }
 }

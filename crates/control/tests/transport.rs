@@ -75,6 +75,51 @@ fn forwards_decky_arguments_and_returns_original_result() {
 }
 
 #[test]
+fn frames_r1_settings_writes_and_returns_reported_values() {
+    let curve = json!({
+        "label": "Quiet", "curve": "0:0,55:0,55:51,90:255",
+        "min_pwm": 51, "ramp_up": 36, "ramp_down": 6, "smoothing": 0.5
+    });
+    let profile = json!({
+        "cpu_governor": "schedutil", "cpu_underclock": "none",
+        "cpu_max": "1.00", "gpu_min": "0.00", "gpu_max": "1.00", "fan_curve": "quiet"
+    });
+    let cases = [
+        (
+            Method::SavePowerProfile,
+            "save_power_profile",
+            json!(["eco", profile]),
+            json!({"power": {"profiles": {"eco": profile}}}),
+        ),
+        (
+            Method::SaveFanCurves,
+            "save_fan_curves",
+            json!([{"quiet": curve}, ["custom"]]),
+            json!({"fanCurves": {"quiet": curve}}),
+        ),
+        (
+            Method::SetBottomScreenBrightnessSync,
+            "set_bottom_screen_brightness_sync",
+            json!([false]),
+            json!(false),
+        ),
+    ];
+    for (method, name, args, result) in cases {
+        let response = json!({"ok": true, "result": result});
+        assert_eq!(
+            exchange(
+                method,
+                args.as_array().unwrap().clone(),
+                json!({"method": name, "args": args}),
+                format!("{response}\n").into_bytes(),
+            )
+            .unwrap(),
+            result
+        );
+    }
+}
+
+#[test]
 fn accepts_null_and_distinguishes_unavailable_and_locked() {
     let request = json!({"method": "get_rgb", "args": []});
     let call =
