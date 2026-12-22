@@ -117,7 +117,9 @@ Gamescope reserves a strip for Home and Overview. Apps use the rest of the botto
 
 Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
 
-**Settings** has six groups. In an unlocked Game Mode session the [Armada Control companion](integration/armada-control/README.md) lets you edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Editing a power profile leaves the active one selected. Review a fan curve draft before saving or discard it to return to the last saved curve. Local ambient settings and bottom display information work without the companion.
+**Settings** has six groups. In an unlocked Game Mode session the [Armada Control companion](integration/armada-control/README.md) lets you edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Editing a power profile leaves the active one selected. Local ambient settings and bottom display information work without the companion.
+
+In **Cooling**, drag a fan point or tap **Exact values** to adjust its temperature and fan speed one step at a time. Tap **Review** to compare the draft with the saved curve. Choose **Save changes** to apply it or **Revert draft** to undo your edits.
 
 Use Armada Control on the main screen to edit game compatibility and launch policy or calibrate controllers and panel refresh. View shows saved game profiles and supported panel calibration readings. Steam manages downloads during sleep.
 

@@ -8,7 +8,7 @@
 | Apps | [All apps](apps.png), [category picker](categories.png), [filtered apps](apps-filtered.png), [launch failure](launch-failed.png) |
 | Performance | [Frame pacing](performance-pacing.png), [no feed](performance-no-feed.png), [CPU & GPU](performance-compute.png), [memory](performance-memory.png), [battery](performance-battery.png) |
 | Settings | [Group overview](settings.png), [game profiles](game-profiles.png), [power profiles](power-profiles.png), [cooling](cooling.png), [input and lights](input-and-lights.png), [displays](displays.png), [system](system.png) |
-| Fan curve | [Original](fan-curve.png), [draft](fan-draft.png), [discarded](fan-reverted.png), [edited](fan-edited.png), [reopened after saving](fan-saved.png) |
+| Fan curve | [Original](fan-curve.png), [exact values](fan-exact.png), [adjusted by touch](fan-stepped.png), [review](fan-draft.png), [reverted](fan-reverted.png), [dragged](fan-edited.png), [reopened after saving](fan-saved.png) |
 | Lighting | [Stick lighting](stick-lighting.png), [changed hue](stick-lighting-edited.png) |
 | Display | [Brightness sync](brightness-synced.png), [manual brightness](brightness-editor.png), [first adjustment](brightness-edited.png), [second adjustment](brightness-edited-again.png), [ambient controls](ambient-controls.png), [bottom display information](bottom-display-info.png) |
 
