@@ -35,20 +35,19 @@ The Rust client returns the `result` value on success. It never retries a write.
 
 ## Allowlist
 
-Argument order and result types come from the pinned [Decky bindings](https://github.com/armada-os/armada/blob/5b7d978e7340174dcb1d68e40076637159ee0140/decky/armada-control/src/backend.ts) and [Decky types](https://github.com/armada-os/armada/blob/5b7d978e7340174dcb1d68e40076637159ee0140/decky/armada-control/src/types.ts). Device support still depends on upstream capability checks.
+Argument order and result types come from the pinned [Decky bindings](https://github.com/JPyke3/armada/blob/b1dafc4c9f279fa0757914ba33e4ab0f84e653dd/decky/armada-control/src/backend.ts) and [Decky types](https://github.com/JPyke3/armada/blob/b1dafc4c9f279fa0757914ba33e4ab0f84e653dd/decky/armada-control/src/types.ts). Device support still depends on upstream capability checks.
 
 | Area | Methods |
 | --- | --- |
 | Device state | `get_config`, `get_current_temp` |
-| Steam library | `get_installed_games` (read-only) |
-| Power and fan settings | `save_power_config`, `get_fans_state`, `save_fan_curves`, `set_charging_fan_pwm`, `reapply_perf` |
+| Power and fan settings | `save_power_profile`, `get_fans_state`, `save_fan_curves`, `set_charging_fan_pwm`, `reapply_perf` |
 | RGB | `get_rgb`, `set_rgb` |
-| Bottom screen | `get_bottom_screen_active`, `set_bottom_screen_brightness`, `set_bottom_screen_enabled` |
+| Bottom screen | `get_bottom_screen_active`, `set_bottom_screen_brightness`, `set_bottom_screen_brightness_sync`, `set_bottom_screen_enabled` |
 | Panel timing | `get_panel_calibration`, `get_panel_rate`, `calibrate_panel`, `step_panel`, `set_panel`, `save_panel` |
 | Input | `set_controller_type`, `set_gyro_enabled`, `set_gyro_orientation`, `set_swipe_gestures_enabled` |
 | System | `set_ssh_enabled`, `set_mtp_enabled`, `set_desktop_mode`, `set_sleep_mode`, `get_sleep_logs_enabled`, `set_sleep_logs_enabled` |
 
-`get_config` and `save_power_config` return `Config`. The plugin omits the Steam library from that result. Use `get_installed_games` for library discovery. The parser runs under the session account, not as root. `get_fans_state` and `save_fan_curves` return `CurvesState`. Calling `set_bottom_screen_enabled` with `false` can stop the service hosting Armada View.
+`get_config` and `save_power_profile` return `Config`. A power save takes the profile ID and a single profile. View reads installed games from local Steam manifests under the session account. A fan save takes an object of changed curves keyed by ID and a separate array of IDs to delete. `get_fans_state` and `save_fan_curves` return `CurvesState`. Calling `set_bottom_screen_enabled` with `false` can stop the service hosting Armada View.
 
 The companion cannot save Steam compatibility policy or game tweaks, restart Game Mode, drive the controller calibration session, or set the lock state. Steam and Decky retain ownership of those operations and their background watchers.
 
