@@ -11,6 +11,12 @@ pub struct Motion {
 }
 
 impl Motion {
+    pub fn finish(&mut self) {
+        self.sheet.span = None;
+        self.page.span = None;
+        self.tab.span = None;
+    }
+
     pub fn active(&self, now: Instant) -> bool {
         [&self.sheet, &self.page, &self.tab]
             .iter()

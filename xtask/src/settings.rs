@@ -44,6 +44,25 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     click(870, 994)?;
     expect_title(&stamp.display, SETTINGS_TITLE)?;
     capture(stamp, evidence, "settings", SETTINGS_TITLE)?;
+    let feed = stamp.runtime_dir.join(super::FEED_FILE);
+    super::write_atomic(&feed, "output=on\nsystem=suspended\n")?;
+    expect_title(&stamp.display, "Armada View - Suspended")?;
+    super::write_atomic(&feed, "output=on\nsystem=awake\n")?;
+    expect_title(&stamp.display, SETTINGS_TITLE)?;
+    let resumed = evidence.join("resumed.png");
+    let start = Instant::now();
+    loop {
+        capture(stamp, evidence, "resumed", SETTINGS_TITLE)?;
+        let apps = super::png_pixel(&resumed, 89, 1014)?;
+        let settings = super::png_pixel(&resumed, 741, 1014)?;
+        if settings[2] > apps[2] {
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(4) {
+            return Err("resuming Settings did not restore its tab highlight".into());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
     click(190, 753)?;
     capture(stamp, evidence, "displays", SETTINGS_TITLE)?;
     click(256, 293)?;

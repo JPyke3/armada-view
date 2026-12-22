@@ -738,7 +738,7 @@ impl Shell {
         } else if previous == VisiblePhase::Presenting {
             self.focus = None;
             self.library_poll = None;
-            self.motion = Motion::default();
+            self.motion.finish();
             self.apps.dismiss_dialog();
             if !matches!(phase, VisiblePhase::Suspended | VisiblePhase::OutputDark) {
                 self.control.close();
