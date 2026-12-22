@@ -28,6 +28,7 @@ PATCH_NAMES = (
     "0048-armada-app-session-control.patch",
     "0049-armada-app-session-strip.patch",
     "0050-keep-first-wayland-frame.patch",
+    "0051-refresh-shared-memory-buffers.patch",
 )
 BASE_PATHS = ("src", "protocol", "meson.build", "meson_options.txt")
 # Terra's OGC pin 4246b87f49d6116d5f863131dcc401fc52840644 plus Armada
@@ -177,6 +178,13 @@ class Surfaces:
         self.wl.send(self.compositor, 0, surface)
         return surface
 
+    def buffer(self, storage, width, height):
+        pool, buffer = next(self.wl.ids), next(self.wl.ids)
+        self.wl.send(self.shm, 0, pool, width * height * 4, fd=storage.fileno())
+        self.wl.send(pool, 0, buffer, 0, width, height, width * 4, 1)  # XRGB8888
+        self.wl.send(pool, 1)  # destroy pool; buffer retains storage
+        return buffer
+
     def paint(self, surface, width, height, rgb):
         require(len(rgb) == width * height * 3, "Invalid fixture pixel length")
         stride = width * 4
@@ -185,17 +193,17 @@ class Surfaces:
         byteorder = (2, 1, 0) if sys.byteorder == "little" else (1, 2, 3)
         for channel, offset in enumerate(byteorder):
             pixels[offset::4] = rgb[channel::3]
-        pool, buffer = next(self.wl.ids), next(self.wl.ids)
         with tempfile.TemporaryFile() as storage:
             storage.write(pixels)
             storage.flush()
-            self.wl.send(self.shm, 0, pool, size, fd=storage.fileno())
-        self.wl.send(pool, 0, buffer, 0, width, height, stride, 1)  # XRGB8888
-        self.wl.send(pool, 1)  # destroy pool; buffer retains storage
+            buffer = self.buffer(storage, width, height)
+        self.attach(surface, buffer, width, height)
+        self.wl.handlers[buffer] = lambda *_: self.release_buffer(buffer)
+
+    def attach(self, surface, buffer, width, height):
         self.wl.send(surface, 1, buffer, 0, 0)
         self.wl.send(surface, 2, 0, 0, width, height)
         self.wl.send(surface, 6)
-        self.wl.handlers[buffer] = lambda *_: self.release_buffer(buffer)
 
     def release_buffer(self, buffer):
         self.wl.send(buffer, 0)  # wl_buffer.destroy after release
@@ -440,11 +448,28 @@ def smoke(gamescope, evidence_base, switches):
         screenshot = wl.bind("gamescope_control", 3)
         shell, app = Toplevel(surfaces, "shell"), Toplevel(surfaces, "app")
         shell_id, app_id = session.window(shell), session.window(app)
-        app_frame = APP_PIXELS + (bytes((WIDTH - BAR_WIDTH) * 3) + GREEN * BAR_WIDTH) * STRIP
+        strip = (bytes((WIDTH - BAR_WIDTH) * 3) + GREEN * BAR_WIDTH) * STRIP
+        app_frame = APP_PIXELS + strip
 
         session.present(app_id, app, STRIP)
         bar = Bar(surfaces, layer_shell)
         check_frame(wl, screenshot, evidence, "01-app", app_frame)
+
+        with tempfile.TemporaryFile() as storage:
+            size = WIDTH * CONTENT
+            storage.truncate(size * 4)
+            buffer = surfaces.buffer(storage, WIDTH, CONTENT)
+            wl.handlers[buffer] = lambda *_: wl.handlers.pop(buffer)
+            surfaces.attach(app.surface, buffer, WIDTH, CONTENT)
+            check_frame(wl, screenshot, evidence, "01-blank", bytes(size * 3) + strip)
+            surfaces.paint(app.surface, WIDTH, CONTENT, APP_PIXELS)
+            wl.until("wl_buffer.release", lambda: buffer not in wl.handlers)
+            storage.write(b"\xff" * (size * 4))
+            storage.flush()
+            surfaces.attach(app.surface, buffer, WIDTH, CONTENT)
+            check_frame(wl, screenshot, evidence, "01-repaint", WHITE * size + strip)
+            wl.send(buffer, 0)
+            surfaces.paint(app.surface, WIDTH, CONTENT, APP_PIXELS)
 
         for switch in range(switches):
             suffix = f"-{switch + 1}" if switch else ""
