@@ -299,7 +299,8 @@ pub(super) fn power(settings: &SettingsUi) -> ui::Ui<'_> {
         row![
             ui::section(ui::Icon::Gauge, "EDIT PROFILE"),
             Space::with_width(Fill),
-            ui::note("Does not switch the active profile")
+            ui::note("Does not switch the active profile"),
+            Space::with_width(24)
         ],
         profile_buttons,
         settings.choice(
