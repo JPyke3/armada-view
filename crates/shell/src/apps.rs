@@ -400,6 +400,7 @@ fn installed() -> Vec<AppTile> {
     let mut apps: Vec<_> = entries(&locales)
         .filter(|entry| seen.insert(entry.id().to_owned()) && shown_in_plasma(entry))
         .filter_map(|entry| {
+            launch::launch_args(&entry, &locales)?;
             let name = entry.name(&locales)?.into_owned();
             let icon = entry
                 .icon()
@@ -484,7 +485,6 @@ fn shown_in_plasma(entry: &DesktopEntry) -> bool {
             .not_show_in()
             .is_none_or(|desktops| !desktops.contains(&"KDE"))
         && entry.try_exec().is_none_or(executable_on_path)
-        && (entry.dbus_activatable() || entry.exec().is_some_and(|exec| !exec.trim().is_empty()))
 }
 
 fn executable_on_path(value: &str) -> bool {
@@ -618,9 +618,13 @@ fn empty_catalog() -> Element<'static, Message> {
                 .size(54)
                 .font(SEMIBOLD)
                 .color(INK),
-            text("Apps in your Plasma menu will appear here.")
-                .size(36)
-                .color(MUTED),
+            text(if inside_flatpak() {
+                "Open Armada View in Game Mode to launch apps."
+            } else {
+                "Compatible apps from your Plasma menu appear here."
+            })
+            .size(36)
+            .color(MUTED),
         ]
         .spacing(22),
     )

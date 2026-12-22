@@ -106,18 +106,11 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Fa
         .find(|entry| entry.id() == id)
         .filter(shown_in_plasma)
         .ok_or(Failure::Entry)?;
-    let args = entry
-        .parse_exec_with_uris(&[], &locales)
-        .map_err(|_| Failure::Unsupported)?;
-    let (program, args) = args.split_first().ok_or(Failure::Unsupported)?;
-    if !direct_launch(&entry, program, args) {
-        return Err(Failure::Unsupported);
-    }
+    let args = launch_args(&entry, &locales).ok_or(Failure::Unsupported)?;
     let mut command = Command::new("/usr/bin/dbus-run-session");
     command
         .arg("--dbus-daemon=/usr/bin/dbus-daemon")
         .arg("--")
-        .arg(program)
         .args(args)
         .env("WAYLAND_DISPLAY", wayland)
         .env("DISABLE_GAMESCOPE_WSI", "1")
@@ -145,15 +138,18 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Fa
         command.env_remove(inherited);
     }
     if let Some(dir) = entry.path().filter(|path| !path.is_empty()) {
-        if !Path::new(dir).is_absolute() {
-            return Err(Failure::Unsupported);
-        }
         command.current_dir(dir);
     }
     command.spawn().map_err(|err| {
         eprintln!("armada-view: launching {id}: {err}");
         Failure::Launcher
     })
+}
+
+pub(super) fn launch_args(entry: &DesktopEntry, locales: &[String]) -> Option<Vec<String>> {
+    let command = entry.parse_exec_with_uris(&[], locales).ok()?;
+    let (program, args) = command.split_first()?;
+    direct_launch(entry, program, args).then_some(command)
 }
 
 fn direct_launch(entry: &DesktopEntry, executable: &str, args: &[String]) -> bool {
@@ -164,6 +160,9 @@ fn direct_launch(entry: &DesktopEntry, executable: &str, args: &[String]) -> boo
         return false;
     };
     !entry.terminal()
+        && entry
+            .path()
+            .is_none_or(|dir| dir.is_empty() || Path::new(dir).is_absolute())
         && !explicit_uri(executable)
         && !known_handoff(entry.id())
         && !known_handoff(program)
@@ -210,6 +209,10 @@ fn known_handoff(name: &str) -> bool {
     matches!(
         name.as_str(),
         "xdg-open"
+            | "steamos-session-select"
+            | "armada-view"
+            | "waydroid"
+            | "wheekboard"
             | "xdg-email"
             | "gio"
             | "kioclient"
@@ -402,4 +405,36 @@ fn peer_pid(stream: &UnixStream) -> io::Result<c_int> {
         return Err(io::Error::other("missing Wayland peer credentials"));
     }
     Ok(credentials.pid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_picker_only_offers_direct_window_launches() {
+        let args = |fields: &str| {
+            let entry = DesktopEntry::from_str::<&str>(
+                "test.desktop",
+                &format!("[Desktop Entry]\nType=Application\nName=Test\n{fields}\n"),
+                None,
+            )
+            .unwrap();
+            launch_args(&entry, &[])
+        };
+        assert_eq!(args("Exec=dolphin %U").unwrap(), ["dolphin"]);
+        for fields in [
+            "Exec=steamos-session-select gamescope",
+            "Exec=/usr/bin/wheekboard --backend uinput",
+            "Exec=waydroid",
+            "Exec=armada-view",
+            "Exec=htop\nTerminal=true",
+            "Exec=browser\nCategories=Network;WebBrowser;",
+            "Exec=dolphin --display=:0",
+            "Exec=dolphin\nPath=relative",
+            "DBusActivatable=true",
+        ] {
+            assert!(args(fields).is_none(), "{fields}");
+        }
+    }
 }
