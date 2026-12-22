@@ -115,6 +115,10 @@ impl Telemetry {
             .as_deref()
             .zip(game)
             .and_then(|(dir, game)| read_relay(dir, now, game))
+            .map(|(pacing, rss)| {
+                device.memory.game_rss = rss.or(device.memory.game_rss);
+                pacing
+            })
             .or(csv);
 
         let next = fs::read_to_string("/proc/stat")
@@ -157,12 +161,12 @@ fn latest_log(root: &Path, now: Instant, game: Game) -> Option<(Device, Option<P
 // fps,frametime,elapsed columns as MangoHud. FPS may be blank. Frame time is an
 // app-frame interval in ms, and elapsed is monotonic ns within this capture.
 // Publish only new samples: the file mtime dates the last row.
-fn read_relay(root: &Path, now: Instant, game: Game) -> Option<Pacing> {
+fn read_relay(root: &Path, now: Instant, game: Game) -> Option<(Pacing, Option<f32>)> {
     let path = root.join(game.id.to_string()).join("gamescope.csv");
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
-    let (_, pacing) = read_current_log(&path, now, game, Source::Gamescope)?;
+    let (device, pacing) = read_current_log(&path, now, game, Source::Gamescope)?;
     let mut pacing = pacing?;
     let first = pacing.history.first()?;
     if first
@@ -175,7 +179,7 @@ fn read_relay(root: &Path, now: Instant, game: Game) -> Option<Pacing> {
     frames.last()?.ms?;
     pacing.fps = pacing.fps.or_else(|| relay_fps(frames));
     pacing.tail = frame_tail(frames);
-    Some(pacing)
+    Some((pacing, device.memory.game_rss))
 }
 
 fn consecutive(history: &[FrameSample]) -> &[FrameSample] {
@@ -550,7 +554,7 @@ mod tests {
         fs::create_dir_all(log.parent().unwrap()).unwrap();
         fs::write(
             &relay,
-            "fps,frametime,elapsed\n,16.667,10000000\n,10,21000000\n,30,50000000\n,10,60000000\n",
+            "fps,frametime,elapsed,process_rss\n,16.667,10000000,\n,10,21000000,\n,30,50000000,\n,10,60000000,0.125\n",
         )
         .unwrap();
         fs::write(&log, "fps,frametime,elapsed\n60,16.667,10000000\n").unwrap();
@@ -560,7 +564,9 @@ mod tests {
             cpu: CpuWindow::default(),
             sensors: None,
         };
-        let frame = telemetry.read(Instant::now(), Some(game)).1.unwrap();
+        let (device, frame) = telemetry.read(Instant::now(), Some(game));
+        assert_eq!(device.memory.game_rss, Some(0.125));
+        let frame = frame.unwrap();
         assert_eq!(frame.fps, Some(60.0));
         assert_eq!(frame.frame_ms, Some(10.0));
         assert_eq!(frame.history.len(), 4);
@@ -573,7 +579,9 @@ mod tests {
             .unwrap()
             .set_modified(std::time::SystemTime::now() - LOG_TIMEOUT - Duration::from_secs(1))
             .unwrap();
-        let fallback = telemetry.read(Instant::now(), Some(game)).1.unwrap();
+        let (device, fallback) = telemetry.read(Instant::now(), Some(game));
+        assert_eq!(device.memory.game_rss, None);
+        let fallback = fallback.unwrap();
         assert_eq!(fallback.fps, Some(60.0));
         assert_eq!(fallback.frame_ms, Some(16.667));
         fs::remove_dir_all(root).unwrap();
@@ -598,7 +606,7 @@ mod tests {
         panel.poll(now - Duration::from_secs(2), false);
         panel.resume(now - Duration::from_millis(500));
         assert_eq!(panel.section, Section::Memory);
-        let frame = read_relay(&root, now, panel.game.unwrap()).unwrap();
+        let (frame, _) = read_relay(&root, now, panel.game.unwrap()).unwrap();
         assert_eq!(frame.history.len(), 2);
         assert_eq!(frame.history[1].ms, Some(250.0));
         fs::remove_dir_all(root).unwrap();
@@ -627,7 +635,8 @@ mod tests {
             writeln!(csv, ",{ms},{elapsed},60").unwrap();
             if matches!(i, 99 | 100 | 200) {
                 fs::write(&path, &csv).unwrap();
-                let frame = read_relay(&root, Instant::now(), game).unwrap();
+                let (frame, rss) = read_relay(&root, Instant::now(), game).unwrap();
+                assert_eq!(rss, None);
                 assert_eq!(frame.limit, Some(60));
                 match i {
                     99 => assert!(frame.tail.is_none()),
@@ -649,7 +658,7 @@ mod tests {
         assert!(read_relay(&root, Instant::now(), Game { id: 42, ..game }).is_none());
         writeln!(csv, ",16,{},0", elapsed + 1_000_000_000).unwrap();
         fs::write(&path, csv).unwrap();
-        let after_gap = read_relay(&root, Instant::now(), game).unwrap();
+        let (after_gap, _) = read_relay(&root, Instant::now(), game).unwrap();
         assert!(after_gap.tail.is_none() && after_gap.limit.is_none());
         fs::remove_dir_all(root).unwrap();
     }

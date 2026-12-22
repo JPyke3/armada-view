@@ -299,7 +299,13 @@ fn memory(memory: Memory, has_game: bool, scale: f32) -> Element<'static, Messag
         None => None,
     };
     let game_rss = if has_game {
-        memory.game_rss.map(|gib| format!("{gib:.1} GiB"))
+        memory.game_rss.map(|gib| {
+            if gib < 1.0 {
+                format!("{:.0} MiB", gib * 1024.0)
+            } else {
+                format!("{gib:.1} GiB")
+            }
+        })
     } else {
         Some(NOT_APPLICABLE.to_owned())
     };
