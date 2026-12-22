@@ -45,12 +45,13 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     expect_title(&stamp.display, &ambient)?;
     write_bytes(&library.join("424243/library_hero.png"), HERO_PNG)?;
     write_selection(&stamp.runtime_dir, 424243, "No-logo fixture")?;
+    let active = expect_title(&stamp.display, "Armada View - 424243")?;
     let black = expect_title(&stamp.display, "Armada View - 424243 (ambient)")?;
     capture_when(stamp, evidence, "black", &black, |png| {
         check_black(png, false)
     })?;
     wake_with_mouse()?;
-    expect_title(&stamp.display, "Armada View - 424243")?;
+    expect_title(&stamp.display, &active)?;
 
     let comparison = evidence.join("active-and-ambient.png");
     let output = Command::new("convert")
