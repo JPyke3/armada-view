@@ -2,10 +2,10 @@ mod touch;
 pub(super) use touch::single_contact;
 
 use crate::motion;
-use crate::style::{GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL, SHEET};
+use crate::style::{ACCENT, GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD, SHEET};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, horizontal_rule, row, rule, stack, svg, tooltip, Space,
+    button, column, container, horizontal_rule, row, rule, stack, svg, text, Space,
 };
 use iced::{border, Color, Element, Fill, Padding, Size, Vector};
 
@@ -118,20 +118,11 @@ impl Navigation {
         .height(128.0 * scale)
         .padding(0)
         .style(move |_, status| button::Style {
-            border: border::rounded(border::top_left(48.0 * scale))
+            border: border::rounded(border::top_left(28.0 * scale))
                 .width(if sheet_open { 1 } else { 0 })
                 .color(OUTLINE),
             ..button_style(status, Some(if sheet_open { PANEL } else { GAME_CONTROLS }))
         });
-        let corner = tooltip(
-            corner,
-            if sheet.is_some() {
-                "Close controls"
-            } else {
-                "Open controls"
-            },
-            tooltip::Position::Top,
-        );
         let corner = container(corner)
             .width(Fill)
             .height(Fill)
@@ -145,14 +136,16 @@ impl Navigation {
         if let Some(sheet) = sheet {
             let inset = 56.0 * scale;
             let switches: Element<'_, Message> = match footer {
-                Footer::Back => icon_button(
-                    BACK,
-                    "Back",
-                    MUTED,
-                    Some(PANEL),
-                    scale,
-                    on_action(Action::Back),
-                ),
+                Footer::Back => button(container(icon(BACK, INK, 52.0 * scale)).center(Fill))
+                    .on_press(on_action(Action::Back))
+                    .width(112.0 * scale)
+                    .height(112.0 * scale)
+                    .padding(0)
+                    .style(move |_, status| button::Style {
+                        border: border::rounded(20.0 * scale),
+                        ..button_style(status, Some(PANEL))
+                    })
+                    .into(),
                 Footer::Tabs => tabs(tab_position, scale, &on_action),
             };
             let buttons = match footer_content {
@@ -219,9 +212,9 @@ pub fn status_height(size: Size) -> f32 {
     112.0 * scale(size)
 }
 
-const TAB_WIDTH: f32 = 104.0;
-const TAB_HEIGHT: f32 = 98.0;
-const TAB_GAP: f32 = 6.0;
+const TAB_WIDTH: f32 = 316.0;
+const TAB_HEIGHT: f32 = 120.0;
+const TAB_GAP: f32 = 12.0;
 const TABS: [(Screen, &str); 3] = [
     (Screen::Apps, APPS),
     (Screen::Performance, PULSE),
@@ -234,56 +227,35 @@ fn tabs<'a, Message: Clone + 'a>(
     on_action: &impl Fn(Action) -> Message,
 ) -> Element<'a, Message> {
     let highlight = container(Space::new(TAB_WIDTH * scale, TAB_HEIGHT * scale))
-        .style(move |_| container::Style::from(INK).border(border::rounded(28.0 * scale)));
+        .style(move |_| container::Style::from(SELECTED).border(border::rounded(18.0 * scale)));
     let rail = row![
         Space::with_width(position * (TAB_WIDTH + TAB_GAP) * scale),
         highlight
     ];
     let buttons = row(TABS.iter().enumerate().map(|(index, &(screen, path))| {
-        let ink = if (position - index as f32).abs() < 0.45 {
-            SHEET
-        } else {
-            MUTED
-        };
-        icon_button(
-            path,
-            screen.label(),
-            ink,
-            None,
-            scale,
-            on_action(Action::Select(screen)),
-        )
-    }))
-    .spacing(TAB_GAP * scale);
-    let rail_width = TAB_WIDTH * TABS.len() as f32 + TAB_GAP * (TABS.len() - 1) as f32;
-    container(stack![rail, buttons].width(rail_width * scale))
-        .padding(6.0 * scale)
-        .style(move |_| container::Style::from(PANEL).border(border::rounded(32.0 * scale)))
-        .into()
-}
-
-fn icon_button<'a, Message: Clone + 'a>(
-    path: &str,
-    label: &'static str,
-    ink: Color,
-    background: Option<Color>,
-    scale: f32,
-    action: Message,
-) -> Element<'a, Message> {
-    tooltip(
-        button(container(icon(path, ink, 54.0 * scale)).center(Fill))
-            .on_press(action)
+        let active = (position - index as f32).abs() < 0.5;
+        let label = row![
+            icon(path, if active { ACCENT } else { MUTED }, 44.0 * scale),
+            text(screen.label())
+                .size(30.0 * scale)
+                .font(SEMIBOLD)
+                .color(INK)
+        ]
+        .spacing(16.0 * scale)
+        .align_y(Vertical::Center);
+        button(container(label).center(Fill))
+            .on_press(on_action(Action::Select(screen)))
             .width(TAB_WIDTH * scale)
             .height(TAB_HEIGHT * scale)
             .padding(0)
             .style(move |_, status| button::Style {
-                border: border::rounded(28.0 * scale),
-                ..button_style(status, background)
-            }),
-        label,
-        tooltip::Position::Top,
-    )
-    .into()
+                border: border::rounded(18.0 * scale),
+                ..button_style(status, None)
+            })
+            .into()
+    }))
+    .spacing(TAB_GAP * scale);
+    stack![rail, buttons].width(Fill).into()
 }
 
 fn button_style(status: button::Status, background: Option<Color>) -> button::Style {

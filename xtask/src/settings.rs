@@ -41,7 +41,7 @@ pub(crate) fn drive(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     click(1177, 1017)?;
     expect_title(&stamp.display, "Armada View - Apps")?;
     capture(stamp, evidence, "apps", "Armada View - Apps")?;
-    click(330, 994)?;
+    click(870, 994)?;
     expect_title(&stamp.display, SETTINGS_TITLE)?;
     capture(stamp, evidence, "settings", SETTINGS_TITLE)?;
     click(190, 753)?;

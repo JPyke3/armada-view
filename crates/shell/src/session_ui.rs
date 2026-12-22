@@ -1,10 +1,13 @@
-use crate::style::{GAME_CONTROLS, INK, MUTED, OUTLINE, SHEET};
+use crate::style::{
+    FIELD as OVERVIEW_BG, GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL as TITLE_BAR, SELECTED as CHIP,
+    SHEET,
+};
 use crate::{motion, navigation, scroll, Message};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, row, stack, text, tooltip, Button, Column, Space,
 };
-use iced::{border, color, Color, ContentFit, Element, Fill, Padding, Size, Vector};
+use iced::{border, Color, ContentFit, Element, Fill, Padding, Size, Vector};
 
 pub(super) type SessionId = u64;
 
@@ -25,9 +28,6 @@ pub(super) enum Action {
     ToggleOverview,
 }
 
-const OVERVIEW_BG: Color = color!(0x171719);
-const TITLE_BAR: Color = color!(0x252527);
-const CHIP: Color = color!(0x29292d);
 const CLOSE: &str = r#"<path d="m7 7 10 10M17 7 7 17"/>"#;
 const PREVIOUS: &str = r#"<path d="m14 5-7 7 7 7"/>"#;
 const NEXT: &str = r#"<path d="m10 5 7 7-7 7"/>"#;

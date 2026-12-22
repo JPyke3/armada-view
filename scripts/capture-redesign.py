@@ -156,7 +156,7 @@ def fan_editor(d):
     d.expect(str(APP_ID))
     d.click(1178, 1015)
     d.expect("Apps")
-    d.click(330, 998)
+    d.click(870, 998)
     d.expect("Settings")
     d.click(260, 530)
     time.sleep(.5)
@@ -180,7 +180,7 @@ def walkthrough(d, work, stack):
     d.click(180, 325)
     d.shot("launch-failed")
     d.click(1178, 1015)
-    d.click(220, 998)
+    d.click(542, 998)
     d.expect("Performance")
     d.shot("performance-no-feed")
     feed = threading.Event()
@@ -191,7 +191,7 @@ def walkthrough(d, work, stack):
     for x, section in ((896, "compute"), (1008, "memory"), (1120, "battery")):
         d.click(x, 274)
         d.shot(f"performance-{section}")
-    d.click(330, 998)
+    d.click(870, 998)
     d.expect("Settings")
     d.shot("settings")
     for x, y, name in ((260, 320, "game-profiles"), (820, 320, "power-profiles"),
@@ -250,9 +250,9 @@ def walkthrough(d, work, stack):
 
 def navigation_motion(d):
     time.sleep(.8)
-    for x, y, title in ((1178, 1015, "Apps"), (220, 998, "Performance"),
-                        (330, 998, "Settings"), (110, 998, "Apps"),
-                        (330, 998, "Settings")):
+    for x, y, title in ((1178, 1015, "Apps"), (542, 998, "Performance"),
+                        (870, 998, "Settings"), (214, 998, "Apps"),
+                        (870, 998, "Settings")):
         d.click(x, y)
         d.expect(title)
         time.sleep(.4)
@@ -271,7 +271,7 @@ def navigation_motion(d):
 def ambient_motion(d):
     d.click(1178, 1015)
     d.expect("Apps")
-    d.click(330, 998)
+    d.click(870, 998)
     d.expect("Settings")
     d.click(260, 740)
     d.click(650, 371)

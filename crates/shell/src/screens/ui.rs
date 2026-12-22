@@ -3,9 +3,8 @@ use iced::alignment::Vertical;
 use iced::widget::{button, column, container, horizontal_rule, row, rule, svg, text, Space};
 use iced::{border, color, Color, Element, Fill, Theme};
 
-pub(super) const TILE: Color = color!(0x202023);
-pub(super) const FIELD: Color = color!(0x28282c);
-pub(super) const BACK: Color = color!(0x131315);
+pub(super) use crate::style::{PANEL as TILE, SHEET as BACK};
+pub(super) const FIELD: Color = color!(0x263746);
 
 pub(super) type Ui<'a> = Element<'a, Message>;
 
@@ -251,7 +250,7 @@ pub(super) fn toggle<'a>(
     .padding(6)
     .style(move |_| {
         container::Style::default()
-            .background(if checked { INK } else { color!(0x46464b) })
+            .background(if checked { ACCENT } else { color!(0x425362) })
             .border(border::rounded(24))
     });
     column![

@@ -563,7 +563,7 @@ fn wait_for_hero(
 
 const MOON: [u8; 3] = [0xf7, 0xf3, 0xea];
 const LOGO_COLOR: [u8; 3] = [0xf8, 0x37, 0xab];
-const FIELD: [u8; 3] = [0x0b, 0x0b, 0x0c];
+const FIELD: [u8; 3] = [0x0e, 0x14, 0x1b];
 
 fn artwork_logo(png: &Path, color: [u8; 3]) -> Result<bool, String> {
     let output = Command::new("convert")

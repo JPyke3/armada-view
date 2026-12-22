@@ -3,12 +3,12 @@ mod chart;
 use super::battery::Status;
 use super::telemetry::{GpuMemory, Memory, Pacing, Processor};
 use super::{Performance, Section};
-use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
+use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD};
 use crate::Message;
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, horizontal_rule, progress_bar, row, rule, svg, text, tooltip,
-    Column, Space, Text,
+    button, column, container, horizontal_rule, progress_bar, row, rule, svg, text, Column, Space,
+    Text,
 };
 use iced::{border, color, Color, Element, Fill, Size};
 use std::borrow::Cow;
@@ -16,8 +16,6 @@ use std::borrow::Cow;
 const MINT: Color = color!(0x77dccb);
 const LAVENDER: Color = color!(0xc3a6f2);
 const AMBER: Color = color!(0xe7bb7b);
-const TABS: Color = color!(0x19191b);
-const SELECTED: Color = color!(0x343438);
 const NOT_REPORTED: &str = "Not reported";
 const NOT_APPLICABLE: &str = "Not applicable";
 
@@ -113,28 +111,17 @@ fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
             .style(move |_, status| button::Style {
                 background: match status {
                     _ if active => Some(SELECTED.into()),
-                    button::Status::Hovered | button::Status::Pressed => {
-                        Some(color!(0x26262a).into())
-                    }
+                    button::Status::Hovered | button::Status::Pressed => Some(OUTLINE.into()),
                     _ => None,
                 },
-                border: border::rounded(24.0 * scale),
+                border: border::rounded(16.0 * scale),
                 ..button::Style::default()
             });
-        tabs = tabs.push(
-            tooltip(
-                tab,
-                copy(section_name(section), 24.0, INK, scale),
-                tooltip::Position::Top,
-            )
-            .gap(8.0 * scale)
-            .padding(8.0 * scale)
-            .style(move |_| surface(SELECTED, 10.0 * scale)),
-        );
+        tabs = tabs.push(tab);
     }
     container(tabs)
         .padding(6.0 * scale)
-        .style(move |_| surface(TABS, 28.0 * scale))
+        .style(move |_| surface(PANEL, 20.0 * scale))
         .into()
 }
 

@@ -54,7 +54,7 @@ fn capture_preview() -> Result<(), String> {
     fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
     let evidence = root()?.join("target/verify-evidence/performance-overlay");
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
-    click(220.0, THOR_BOTTOM_HEIGHT - 84.0)?;
+    click(542.0, THOR_BOTTOM_HEIGHT - 84.0)?;
     let title = expect_title(&stamp.display, "Armada View - Performance")?;
     let path = log_dir.join("preview.csv");
     for _ in 0..3 {
