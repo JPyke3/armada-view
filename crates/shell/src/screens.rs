@@ -1221,13 +1221,21 @@ impl SettingsUi {
         if self.flag("bottomScreenSupported") {
             if let Some(enabled) = self.scalar(Scalar::BottomSession).as_bool() {
                 let (title, description, confirm) = if enabled {
-                    ("Disable the bottom session?", "Disabling the experimental bottom session can close this screen. To turn it on again, open Armada Control on the main screen.", "Disable bottom session")
+                    (
+                        "Turn off Armada View?",
+                        "Save your work first. This closes the apps on this screen. To turn it back on, open Armada Control on the main screen.",
+                        "Turn off",
+                    )
                 } else {
-                    ("Enable the bottom session?", "Changing the experimental bottom session can close this screen. You can also manage it in Armada Control on the main screen.", "Enable bottom session")
+                    (
+                        "Turn on Armada View?",
+                        "Armada View will start on this screen in Game Mode.",
+                        "Turn on",
+                    )
                 };
                 body = body.push(ui::toggle(
                     Icon::Window,
-                    "Experimental bottom session",
+                    "Armada View in Game Mode",
                     enabled,
                     self.enabled().then_some(Action::Show(Modal::Confirm(
                         title,
