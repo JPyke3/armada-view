@@ -379,14 +379,43 @@ impl Category {
 pub(super) struct AppTile {
     id: String,
     name: String,
-    icon: Option<AppIcon>,
+    icon: Option<image::Handle>,
     categories: Vec<Category>,
 }
 
-#[derive(Debug, Clone)]
-enum AppIcon {
-    Vector(svg::Handle),
-    Raster(image::Handle),
+fn app_icon(path: PathBuf) -> Option<image::Handle> {
+    if path.extension().is_some_and(|ext| ext == "svg") {
+        svg_icon(&std::fs::read(path).ok()?)
+    } else {
+        Some(image::Handle::from_path(path))
+    }
+}
+
+fn svg_icon(bytes: &[u8]) -> Option<image::Handle> {
+    use resvg::{tiny_skia, usvg};
+
+    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
+    let size = tree.size();
+    let side = f32::from(ICON_SIZE);
+    let scale = side / size.width().max(size.height());
+    let size = size
+        .scale_to(tiny_skia::Size::from_wh(side, side)?)
+        .to_int_size();
+    let mut pixels = tiny_skia::Pixmap::new(size.width(), size.height())?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    let rgba: Vec<u8> = pixels
+        .pixels()
+        .iter()
+        .flat_map(|pixel| {
+            let p = pixel.demultiply();
+            [p.red(), p.green(), p.blue(), p.alpha()]
+        })
+        .collect();
+    Some(image::Handle::from_rgba(size.width(), size.height(), rgba))
 }
 
 fn installed() -> Vec<AppTile> {
@@ -413,13 +442,7 @@ fn installed() -> Vec<AppTile> {
                     }
                 })
                 .or_else(|| fallback.clone())
-                .map(|path| {
-                    if path.extension().is_some_and(|ext| ext == "svg") {
-                        AppIcon::Vector(svg::Handle::from_path(path))
-                    } else {
-                        AppIcon::Raster(image::Handle::from_path(path))
-                    }
-                });
+                .and_then(app_icon);
             Some(AppTile {
                 id: entry.id().to_owned(),
                 name,
@@ -573,13 +596,9 @@ fn grid<'a>(apps: &[&'a AppTile], offset: Rc<Cell<f32>>) -> Element<'a, Message>
         .into()
 }
 
-fn catalog_icon(icon: Option<&AppIcon>) -> Element<'static, Message> {
+fn catalog_icon(icon: Option<&image::Handle>) -> Element<'static, Message> {
     match icon {
-        Some(AppIcon::Vector(handle)) => svg(handle.clone())
-            .width(ICON_SIZE)
-            .height(ICON_SIZE)
-            .into(),
-        Some(AppIcon::Raster(handle)) => image(handle.clone())
+        Some(handle) => image(handle.clone())
             .content_fit(ContentFit::Contain)
             .width(ICON_SIZE)
             .height(ICON_SIZE)
@@ -744,3 +763,21 @@ const CLOSE: &str = r#"<path d="m6 6 12 12M18 6 6 18"/>"#;
 const APPLICATION: &str =
     r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-14-2h1"/>"#;
 const GRID_SYMBOL: &str = r#"<path d="M2 2h8v8H2zm12 0h8v8h-8zM2 14h8v8H2zm12 0h8v8h-8z"/>"#;
+
+#[test]
+fn grid_icons_keep_aspect_ratio_and_translucent_edges() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="red" opacity=".5"/></svg>"#;
+    let Some(image::Handle::Rgba {
+        width,
+        height,
+        pixels,
+        ..
+    }) = svg_icon(svg)
+    else {
+        panic!("missing app icon");
+    };
+    assert_eq!(width, u32::from(ICON_SIZE));
+    assert_eq!(height * 2, width);
+    assert_eq!(&pixels[..4], &[255, 0, 0, 128]);
+    assert!(svg_icon(b"invalid").is_none());
+}
