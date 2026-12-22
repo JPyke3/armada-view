@@ -24,4 +24,5 @@ Preconditions:
 ## Gotchas
 
 - Frame pacing prefers the exporter over CSV logs. The data must match the running app ID and update after the game is detected. If updates stop for more than three seconds, the no-data message returns. Browsing the library alone shows `No active game.`
+- On a dual-screen R1 device, leave the Steam overlay hidden. Check that FPS and frame time populate during play and that P99 and 1% low appear after 100 samples. Change the cap and confirm the legend follows it.
 - The synthetic trace checks rendering. It does not prove that MangoHUD produces a feed on the device or that all hardware sensors are available.

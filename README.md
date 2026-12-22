@@ -1,6 +1,20 @@
-# armada-view
+# Armada View
 
-Second-screen shell for Armada game mode. The host model lives in `crates/core`, the native window in `crates/shell`, and the Armada Control client in `crates/control`.
+Armada View puts the highlighted Steam game, apps, performance readings, and device settings on a handheld's lower screen. The upper screen stays with Steam or the running game.
+
+## Start in Game Mode
+
+The [R1 image](https://github.com/JPyke3/armada/tree/armada-view-r1) includes the native app, Gamescope, MangoApp, and Armada Control. On a new dual-screen installation, View starts when the bottom display is ready. Upgrades keep the account's existing **Bottom Screen** preference. To enable View, open **Armada Control > Settings > Dual Screen Features > Bottom Screen** on the main display.
+
+Highlight a game in Steam's library. Its artwork follows the selection before you open the details page. A running game takes priority. View looks for the active account's custom hero and logo, then the Steam library cache. Missing artwork falls back to the game's name or ID. Tap the lower-right controls button to open **Apps**, **Performance**, or **Settings**.
+
+View follows both native and simulated sleep. On wake, the current app or panel returns. If the bottom compositor exits, Game Mode restarts it and View. Apps connected to the old compositor may need to be reopened.
+
+Check **Settings > System > Diagnostics** or run `armada-view --version` to identify the installed build.
+
+## Development
+
+The host model lives in `crates/core`, the native window in `crates/shell`, and the Armada Control client in `crates/control`.
 
 See the [bottom-screen design](design/README.md) for the editable Figcraft prototype and the [native screenshots and walkthrough](docs/screenshots/redesign/README.md) for the implementation.
 
@@ -30,17 +44,17 @@ When Steam opens, launch Armada View from a second terminal in the same checkout
 ./scripts/dev-session.sh view
 ```
 
-Left-click and drag in the half-scale Thor window to simulate one finger. Open a game's details in Steam or start a game to exercise artwork lookup. A helper inside the container copies the library route to Armada View without exposing the Steam debugger to the host.
+Left-click and drag in the half-scale Thor window to simulate one finger. Open a game's details or start a game to exercise artwork lookup. The helper copies the library route without exposing the Steam debugger to the host. Highlight tracking requires the R1 Decky plugin. Run `cargo xtask verify --feature steam-focus` to check rapid changes, custom artwork, running game priority, and fallback without Steam.
 
 Close Armada View independently. To stop Steam, run `podman stop armada-view-dev`. Steam data stays on disk. If you restart Steam, also restart Armada View so it reads process IDs from the new container.
 
 This mode does not boot the Armada OS. The Apps tab cannot launch Plasma apps because there is no trusted bottom Gamescope session. Armada Control hardware settings, suspend, panel power, and multitouch are not available.
 
-## Install on Armada
+## Standalone packages
 
-Download the ARM64 AppImage or Flatpak from [GitHub Releases](https://github.com/JPyke3/armada-view/releases).
+The native Game Mode service needs no separate download. To test an alternate build, use the ARM64 AppImage or Flatpak from [GitHub Releases](https://github.com/JPyke3/armada-view/releases) or a branch's CI artifacts. Check the version before testing.
 
-Run the launch command from a shell while Armada game mode is running. It selects the bottom display.
+In Game Mode, stop the existing lower shell with `systemctl --user stop armada-bottom-screen.service` before launching a standalone build. Run `systemctl --user start armada-bottom-screen.service` to return to the installed shell.
 
 ### AppImage
 
@@ -72,9 +86,13 @@ GitHub Actions builds both packages on pushes and pull requests. Publishing a Gi
 
 ## Performance overlay
 
-Open the corner **Controls** button and choose **Performance**. Frame pacing shows the last 12 seconds of fresh frame-time samples. Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. A reading that the device does not report stays blank. Periodic samples cannot provide per-frame percentiles, so the MangoHUD feed does not fill in P99 or 1% low.
+Open **Controls > Performance** while a game is running. The [R1 MangoApp exporter](integration/mangohud/README.md) supplies up to 12 seconds of frame times, even with Steam's overlay hidden. Frame pacing shows FPS, frame time, and the Gamescope limit when reported. P99 and 1% low appear after 100 consecutive samples. A game change resets the chart. Stale readings clear after three seconds.
 
-Armada View can read real app-frame intervals from the [optional MangoApp exporter](integration/mangohud/README.md). Stock MangoApp does not export those intervals to a second client. You can also use [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging). Put each game's logs in its own app ID directory so Armada View does not reuse data from another game.
+Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. Unavailable sensor values stay blank.
+
+### Fallback for older images
+
+On an image without the exporter, [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging) can supply periodic readings. They cannot establish per-frame percentiles or the limit. Keep separate directories for each game.
 
 1. Create `~/.local/share/armada-view/mangohud/<appid>`. Replace `<appid>` with the game's Steam app ID.
 2. Add these options to the game's MangoHUD configuration. Replace the example app ID with yours. Expand `~` if your MangoHUD version does not expand it.
@@ -93,17 +111,15 @@ Run `cargo xtask performance-preview` with Xvfb, xdotool, ImageMagick, and a Vul
 
 ## Apps and device controls
 
-Open **Controls**, then **Apps**, to browse the Plasma app catalog. App sessions require native Armada View, such as the AppImage, and an Armada image with [bottom Gamescope app-session support](integration/gamescope/README.md). The Armada View Flatpak cannot launch host applications.
+Open **Controls > Apps** for compatible entries from the Plasma menu. The picker skips launchers that switch sessions or hand off to an existing window. App sessions require native Armada View and [bottom Gamescope app-session support](integration/gamescope/README.md). The Armada View Flatpak cannot launch host applications.
 
 Gamescope reserves a strip for Home and Overview. Apps use the rest of the bottom panel, so the controls cannot cover app content. Armada View does not launch apps on the main display or fall back to an unmanaged window. Only direct Wayland launches are supported.
 
-Use Armada View instead of a separate Plasma Mobile session on the bottom display. Armada View does not stop that session for you.
-
 Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
 
-**Settings** has six groups. With the [optional Armada Control companion bridge](integration/armada-control/README.md), you can edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Local ambient settings and bottom display information do not need the bridge.
+**Settings** has six groups. In an unlocked Game Mode session the [Armada Control companion](integration/armada-control/README.md) lets you edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Editing a power profile leaves the active one selected. Review a fan curve draft before saving or discard it to return to the last saved curve. Local ambient settings and bottom display information work without the companion.
 
-Use Armada Control on the main screen to edit game compatibility and launch policy, calibrate controllers or panel refresh, and set Steam's sleep-download policy. Armada View shows game profiles and supported panel calibration readings without editing them.
+Use Armada Control on the main screen to edit game compatibility and launch policy or calibrate controllers and panel refresh. View shows saved game profiles and supported panel calibration readings. Steam manages downloads during sleep.
 
 ## Ambient mode
 

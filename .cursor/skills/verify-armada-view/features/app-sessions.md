@@ -23,10 +23,10 @@ Preconditions:
 
 - `cargo xtask ci` runs the in-process session tests. It does not open this screen.
 - The protocol smoke needs a Gamescope binary built with the app-session patches, plus Xwayland, Vulkan, and FFmpeg. It does not use the host display.
-- The dock, Overview, and strip require `armada-bottom-gamescope.service` running the patched Gamescope with app sessions enabled. Use `armada-run-bottom` to start native Armada View in place of Plasma Mobile. The Flatpak cannot launch host apps.
+- The dock, Overview, and strip require `armada-bottom-gamescope.service` running the patched Gamescope with app sessions enabled. On R1, turn on **Bottom Screen** in Armada Control. View starts automatically. The Flatpak cannot launch host apps.
 
 - **Ordering and touch targets.** Run `cargo xtask ci`. Its tests check browse order, which app stays selected as others close, the Home and Overview corner targets, and the protocol client against a stand-in socket.
-- **Compositor protocol.** Run `python3 scripts/verify-app-sessions.py smoke --gamescope <path>` as a regular user. It uses test windows and a test strip on private displays. Look for `Private Gamescope app-session smoke passed.` and captures under `target/verify-evidence/gamescope-app-sessions-*/`.
+- **Compositor protocol.** Run `python3 scripts/verify-app-sessions.py smoke --gamescope <path> --switches 80` as a regular user. It uses test windows and a test strip on private displays. Look for `Private Gamescope app-session smoke passed.` and captures under `target/verify-evidence/gamescope-app-sessions-*/`.
 - **On a device.** Follow [the device steps](../../../../integration/gamescope/README.md). `cargo xtask ci` does not run them.
 
 ## Gotchas

@@ -1,6 +1,6 @@
 # Game frame timing
 
-The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/13c180c94ee1ec438d1ac0f81291516fbd079300/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
+The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/79e5c74f2877045e6d67341622f7f900d8189905/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
 
 MangoApp atomically replaces `$XDG_RUNTIME_DIR/armada-view-frames/<appid>/gamescope.csv` at most twice per second during play. Each row contains a measured app frame time in milliseconds and cumulative elapsed nanoseconds. The final row carries the current Gamescope FPS limit, with zero for no reported limit. The file contains up to 12 seconds or 3,000 frames. A change of app or a three-second gap starts a new history.
 

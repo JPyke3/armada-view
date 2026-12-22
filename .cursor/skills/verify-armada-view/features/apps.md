@@ -11,7 +11,7 @@ Apps lists desktop applications. Choose a category to narrow the catalog. Select
 ## How to get to it (user POV)
 
 - From the Game screen, tap **Open controls** in the bottom-right corner. Apps opens by default. From Performance or the Settings overview, tap **Apps** in the footer. On a nested Settings page, use **Back** to reach the overview first.
-- Open the category picker, choose a category, then tap an app tile. If opening fails, choose **Try again** or **Back to Apps**.
+- Check that Steam and Return to Game Mode are absent. Open the category picker, choose a category, then tap an app tile. If opening fails, choose **Try again** or **Back to Apps**.
 
 ## Driving it with the redesign recorder
 

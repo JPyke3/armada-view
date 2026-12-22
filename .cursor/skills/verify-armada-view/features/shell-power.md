@@ -1,16 +1,16 @@
-# Power feed
+# Suspend and resume
 
-Power feed shows session suspend and resume on the panel. Suspended replaces the no-game screen. Awake brings that screen back.
+View follows the lower display through suspend and wake. An open app or controls page returns after wake.
 
 ## Sub-features
 
 - `power-suspend` shows `Suspended` while the compositor link is still up.
-- `power-resume` shows `No game selected` again after the feed says awake.
+- `power-resume` restores the active panel or app.
 
 ## How to get to it (user POV)
 
-- With a session feed available, suspend and resume while the bottom screen is presenting.
-- For this recipe, start with no game selected. Armada does not publish the feed, so the recipe supplies both states.
+- In Game Mode, open a lower-screen app and put the device to sleep. Wake and unlock it. Check that the same app accepts touch and that Home and Overview work. Repeat with a Settings page open.
+- The isolated recipe starts with no game selected and supplies both power states.
 
 ## Driving it with cargo xtask
 
@@ -25,6 +25,6 @@ Preconditions:
 
 ## Gotchas
 
-- Armada does not write `armada-view-feed` today. This journey proves the shell's reaction to that proposed file. It does not prove that suspend on a device updates the panel.
+- The fixture writes `armada-view-feed`. The native service uses `ARMADA_VIEW_POWER_DIR=/run/armada` and the lower panel's DRM and backlight state. Check `suspend.active` or `fake-suspend.active` during sleep and `last-suspend` after wake. A frozen session may see only the last marker.
 - `Suspended` wins over `Bottom screen off`. A feed that sets both `system=suspended` and `output=off` still titles the window `Suspended`.
-- Resume must return to `Armada View - No game`. A title that still contains `Suspended` after the drive is a failure.
+- In this fixture, resume must return to `Armada View - No game`. A title that still contains `Suspended` after the drive is a failure.

@@ -41,8 +41,8 @@ Keep implementation details out of the map. Name only user paths, stable handles
 ## Features
 
 - [Shell phase](./shell-phase.md) covers the panel while the bottom compositor is down, then the no-game screen after it comes up.
-- [Power feed](./shell-power.md) covers suspend and resume of the session feed.
-- [Selected artwork](./artwork-selected.md) covers the hero, logo, and text fallback for the selected game.
+- [Suspend and resume](./shell-power.md) covers sleep, wake, and the lower panel.
+- [Selected artwork](./artwork-selected.md) covers highlighted games, account artwork, running game priority, and fallback.
 - [Missing artwork](./artwork-missing.md) covers a selected game whose hero file is absent.
 - [Ambient mode](./ambient-mode.md) covers the idle timeout, the dimmed logo, and wake on input.
 - [Apps](./apps.md) covers the app catalog, category filters, and launch feedback.
