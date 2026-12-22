@@ -185,44 +185,58 @@ fn is_key(key: &str) -> bool {
 }
 
 fn unescape_word(input: &str) -> Result<String, ParseError> {
-    let mut out = String::new();
-    let mut chars = input.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\'' => loop {
-                match chars.next() {
-                    Some('\'') => break,
+    let mut out = Vec::with_capacity(input.len());
+    let mut bytes = input.bytes().peekable();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'\'' => loop {
+                match bytes.next() {
+                    Some(b'\'') => break,
                     Some(inner) => out.push(inner),
                     None => return Err(ParseError::BadEscape),
                 }
             },
-            '$' if chars.peek() == Some(&'\'') => {
-                chars.next();
+            b'$' if bytes.peek() == Some(&b'\'') => {
+                bytes.next();
                 loop {
-                    match chars.next() {
-                        Some('\'') => break,
-                        Some('\\') => out.push(unescape_ansi(&mut chars)?),
+                    match bytes.next() {
+                        Some(b'\'') => break,
+                        Some(b'\\') => out.push(unescape_ansi(&mut bytes)?),
                         Some(inner) => out.push(inner),
                         None => return Err(ParseError::BadEscape),
                     }
                 }
             }
-            '\\' => {
-                out.push(chars.next().ok_or(ParseError::BadEscape)?);
-            }
-            _ => out.push(ch),
+            b'\\' => out.push(bytes.next().ok_or(ParseError::BadEscape)?),
+            _ => out.push(byte),
         }
     }
-    Ok(out)
+    String::from_utf8(out).map_err(|_| ParseError::BadEscape)
 }
 
-fn unescape_ansi(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<char, ParseError> {
-    let ch = chars.next().ok_or(ParseError::BadEscape)?;
-    Ok(match ch {
-        'n' => '\n',
-        't' => '\t',
-        'r' => '\r',
-        '\\' | '\'' | '"' | '$' | ' ' => ch,
+fn unescape_ansi(bytes: &mut std::iter::Peekable<std::str::Bytes<'_>>) -> Result<u8, ParseError> {
+    Ok(match bytes.next().ok_or(ParseError::BadEscape)? {
+        b'n' => b'\n',
+        b't' => b'\t',
+        b'r' => b'\r',
+        digit @ b'0'..=b'7' => {
+            let mut value = u16::from(digit - b'0');
+            for _ in 0..2 {
+                let Some(next) = bytes.next_if(|byte| matches!(byte, b'0'..=b'7')) else {
+                    break;
+                };
+                value = value * 8 + u16::from(next - b'0');
+            }
+            u8::try_from(value).map_err(|_| ParseError::BadEscape)?
+        }
         other => other,
     })
+}
+
+#[test]
+fn posix_printf_quotes_utf8_as_octal_bytes() {
+    assert_eq!(unescape_word(r"$'Deck \316\273'").unwrap(), "Deck λ");
+    for invalid in [r"$'\316'", r"$'\400'"] {
+        assert_eq!(unescape_word(invalid), Err(ParseError::BadEscape));
+    }
 }
