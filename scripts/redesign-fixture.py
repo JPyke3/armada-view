@@ -47,7 +47,7 @@ config = {"power": copy.deepcopy(power), "powerDefaults": power, "cpuDeviceClass
           "panelCalibrationSupported": False, "chargingFanSupported": True, "chargingFanPwm": 51,
           "sshEnabled": False, "swipeGesturesEnabled": True, "gyro": {"supported": True, "enabled": True, "orientation": "default"},
           "mtpEnabled": False, "desktopMode": "desktop", "desktopModes": choices(desktop="Plasma Desktop", mobile="Plasma Mobile"),
-          "sleepMode": "s2idle", "sleepModes": choices(s2idle="Native sleep", fake="Fake sleep"),
+          "sleepMode": "s2idle", "sleepModes": choices(s2idle="Native", fake="Simulated"),
           "controllerType": "deck-uhid", "controllerTypes": choices(deck_uhid="Steam Deck", xbox_series="Xbox Series", xb360="Xbox 360", ds5="DualSense")}
 
 rgb = {"version": 1, "enabled": True, "linkBrightness": False, "color": "0080ff",

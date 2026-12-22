@@ -135,6 +135,11 @@ def fan_editor(d):
         return sp.check_output(["convert", str(d.output / f"{name}.png"), "-crop",
                                 "1050x570+100+236", "-depth", "8", "gray:-"])
 
+    def same_graph(first, second):
+        return len(first) == len(second) == 1050 * 570 and all(
+            abs(a - b) <= 1 for a, b in zip(first, second)
+        )
+
     d.click(810, 515)
     original = graph("fan-curve")
     d.drag(757, 629, 769, 610)
@@ -143,11 +148,11 @@ def fan_editor(d):
     d.click(440, 230)
     d.click(106, 994)
     d.click(810, 515)
-    if graph("fan-reverted") != original:
+    if not same_graph(graph("fan-reverted"), original):
         raise RuntimeError("Reopening a reverted fan curve did not restore the original graph")
     d.drag(757, 629, 769, 610)
     edited = graph("fan-edited")
-    if edited == original:
+    if same_graph(edited, original):
         raise RuntimeError("Dragging a fan point did not change the graph")
     d.click(955, 992)
     d.click(169, 247)
@@ -161,7 +166,7 @@ def fan_editor(d):
     d.click(260, 530)
     time.sleep(.5)
     d.click(810, 515)
-    if graph("fan-saved") != edited:
+    if not same_graph(graph("fan-saved"), edited):
         raise RuntimeError("Reopening Settings did not restore the saved fan curve")
     d.click(106, 994)
 
@@ -296,9 +301,13 @@ def record(args, driver, name, rate, walkthrough):
                           "-movflags", "+faststart", str(driver.output / f"{name}.mp4")], stderr=log)
         try:
             time.sleep(.4)
+            if video.poll() is not None:
+                raise RuntimeError(f"FFmpeg could not start recording. See {log.name}.")
             walkthrough(driver)
         finally:
             stop(video, signal.SIGINT)
+        if video.returncode not in (0, 255):
+            raise RuntimeError(f"FFmpeg stopped during recording. See {log.name}.")
 
 
 def capture(args):
@@ -313,7 +322,7 @@ def capture(args):
         prepare(work, home)
         select(work, APP_ID, GAME)
         display_log = stack.enter_context((output / "xvfb.log").open("wb"))
-        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{SIZE}x24", "-nolisten", "tcp", "-ac"], stdout=sp.PIPE, stderr=display_log)
+        xvfb = sp.Popen(["Xvfb", "-displayfd", "1", "-screen", "0", f"{SIZE}x24", "-nolisten", "tcp", "-noreset", "-ac"], stdout=sp.PIPE, stderr=display_log)
         stack.callback(stop, xvfb)
         number = xvfb.stdout.readline().decode().strip()
         if not number.isdecimal():
@@ -330,6 +339,12 @@ def capture(args):
             env["ARMADA_VIEW_AMBIENT_SECONDS"] = "5"
         for key in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(key, None)
+        for _ in range(40):
+            if sp.run(["xdotool", "getdisplaygeometry"], env=env, capture_output=True).returncode == 0:
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError("Xvfb did not accept connections. See xvfb.log.")
         fixture_log = stack.enter_context((output / "control-fixture.log").open("wb"))
         fixture = sp.Popen(["python3", str(ROOT / "scripts/redesign-fixture.py"), str(work / "control.sock")], stdout=fixture_log, stderr=sp.STDOUT, env=env)
         stack.callback(stop, fixture)
