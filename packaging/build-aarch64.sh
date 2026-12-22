@@ -52,7 +52,7 @@ name=$app_id
 runtime=org.freedesktop.Platform/aarch64/25.08
 sdk=org.freedesktop.Sdk/aarch64/25.08
 METADATA
-flatpak build-finish --command=armada-view --socket=wayland \
+flatpak build-finish --command=armada-view --socket=wayland --device=dri \
     --filesystem=xdg-run/armada-bottom-env:ro \
     --filesystem=xdg-run/armada-view-feed:ro \
     --filesystem=xdg-run/armada-view-frames:ro \

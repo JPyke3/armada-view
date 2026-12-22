@@ -630,20 +630,22 @@ fn tile(app: &AppTile) -> Element<'_, Message> {
 }
 
 fn empty_catalog() -> Element<'static, Message> {
+    let (title, detail) = if inside_flatpak() {
+        (
+            "Apps need the native build",
+            "Use the version included with Armada or the AppImage to open apps on this screen.",
+        )
+    } else {
+        (
+            "No applications found",
+            "Compatible apps from your Plasma menu appear here.",
+        )
+    };
     container(
         column![
             symbol(GRID_SYMBOL, MUTED, 60),
-            text("No applications found")
-                .size(54)
-                .font(SEMIBOLD)
-                .color(INK),
-            text(if inside_flatpak() {
-                "Open Armada View in Game Mode to launch apps."
-            } else {
-                "Compatible apps from your Plasma menu appear here."
-            })
-            .size(36)
-            .color(MUTED),
+            text(title).size(54).font(SEMIBOLD).color(INK),
+            text(detail).size(36).color(MUTED),
         ]
         .spacing(22),
     )
