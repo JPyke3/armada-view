@@ -714,7 +714,7 @@ pub(super) fn footer(settings: &SettingsUi) -> Option<ui::Ui<'_>> {
                 ready.then_some(Action::Show(Modal::FanExact))
             ),
             ui::action(
-                "Review draft",
+                "Review",
                 (ready && state.dirty()).then_some(Action::Show(Modal::FanReview))
             ),
         ]

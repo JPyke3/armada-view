@@ -142,7 +142,13 @@ def fan_editor(d):
 
     d.click(810, 515)
     original = graph("fan-curve")
-    d.drag(757, 629, 769, 610)
+    d.click(720, 997)
+    d.shot("fan-exact")
+    d.click(575, 311)
+    d.click(1120, 311)
+    d.click(184, 408)
+    if same_graph(graph("fan-stepped"), original):
+        raise RuntimeError("Changing exact values did not move the fan point")
     d.click(955, 992)
     d.shot("fan-draft")
     d.click(1040, 858)
