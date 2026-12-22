@@ -9,8 +9,8 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
-pub(super) fn preview() -> Result<(), String> {
-    launch_with_backend("artwork-missing", "wgpu")?;
+pub(super) fn preview(backend: &str) -> Result<(), String> {
+    launch_with_backend("artwork-missing", backend)?;
     let result = capture_preview();
     let cleaned = cleanup();
     result.and(cleaned)
@@ -54,12 +54,22 @@ fn capture_preview() -> Result<(), String> {
     fs::create_dir_all(&log_dir).map_err(|err| err.to_string())?;
     let evidence = root()?.join("target/verify-evidence/performance-overlay");
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
-    let mut log = File::create(log_dir.join("preview.csv")).map_err(|err| err.to_string())?;
-    write_trace(&mut log).map_err(|err| err.to_string())?;
     click(220.0, THOR_BOTTOM_HEIGHT - 84.0)?;
     let title = expect_title(&stamp.display, "Armada View - Performance")?;
+    let path = log_dir.join("preview.csv");
+    for _ in 0..3 {
+        let mut log = File::create(&path).map_err(|err| err.to_string())?;
+        write_trace(&mut log).map_err(|err| err.to_string())?;
+        thread::sleep(Duration::from_millis(400));
+        fs::remove_file(&path).map_err(|err| err.to_string())?;
+        thread::sleep(Duration::from_millis(400));
+    }
+    let mut log = File::create(path).map_err(|err| err.to_string())?;
+    write_trace(&mut log).map_err(|err| err.to_string())?;
     let screenshot = evidence.join("performance.png");
     for retry in 0..8 {
+        log.set_modified(std::time::SystemTime::now())
+            .map_err(|err| err.to_string())?;
         xdotool(
             &stamp.display,
             &["mousemove", &(200 + retry * 30).to_string(), "100"],

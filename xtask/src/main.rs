@@ -30,7 +30,9 @@ fn main() {
         Some("cleanup") => cleanup(),
         Some("verify") => verify_arg(&mut args),
         Some("proof") => proof(),
-        Some("performance-preview") => performance::preview(),
+        Some("performance-preview") => {
+            performance::preview(&env::var("ICED_BACKEND").unwrap_or_else(|_| "wgpu".into()))
+        }
         Some("help") | None => {
             print_usage();
             Ok(())
@@ -72,7 +74,8 @@ fn ci() -> Result<(), String> {
     ])?;
     cargo(&["test", "--workspace"])?;
     host_check()?;
-    verify_all()
+    verify_all()?;
+    performance::preview("tiny-skia")
 }
 
 fn host_check() -> Result<(), String> {
