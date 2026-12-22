@@ -89,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "armada-control-client"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "armada-view"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "armada-control-client",
  "armada-view-core",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "armada-view-core"
-version = "0.1.0"
+version = "1.0.0"
 
 [[package]]
 name = "arrayref"

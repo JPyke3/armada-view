@@ -45,6 +45,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 fn main() -> iced::Result {
+    if std::env::args_os().nth(1).as_deref() == Some("--version".as_ref()) {
+        println!("Armada View {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
     let desktop_scale = if windowed { 0.5 } else { 1.0 };
     let fallback_size = Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT);

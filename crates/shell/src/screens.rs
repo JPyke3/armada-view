@@ -1352,6 +1352,12 @@ impl SettingsUi {
         }
         body = body
             .push(ui::entry(
+                Icon::Window,
+                "Armada View",
+                env!("CARGO_PKG_VERSION"),
+                None,
+            ))
+            .push(ui::entry(
                 Icon::Layers,
                 "OS version",
                 version(&self.config, "osVersion"),
