@@ -1,11 +1,19 @@
 # Game frame timing
 
-The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/34be836474a3fb94eda065d2fcdddf52767aaa6a/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
+The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/9fcfbb9f49bf403c3d0a3dad4d574b8e80a75288/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
 
-MangoApp atomically replaces `$XDG_RUNTIME_DIR/armada-view-frames/<appid>/gamescope.csv` at most twice per second during play. Each row contains a measured app frame time in milliseconds and cumulative elapsed nanoseconds. The final row carries the current Gamescope FPS limit, with zero for no reported limit. The file contains up to 12 seconds or 3,000 frames. A change of app or a three-second gap starts a new history.
+MangoApp atomically replaces `$XDG_RUNTIME_DIR/armada-view-frames/<appid>/gamescope.csv` at most twice per second during play. Each row contains a measured app frame time in milliseconds and cumulative elapsed nanoseconds. The file contains up to 12 seconds or 3,000 frames. A change of app or a gap longer than three seconds starts a new history. The interval spanning that gap is discarded.
+
+The final row carries the active limit from `GAMESCOPE_FPS_LIMIT_FEEDBACK` in [Gamescope patch 0052](../gamescope/README.md), with zero for no reported limit. The legacy `GAMESCOPE_FPS_LIMIT` request can stay unchanged when Steam adjusts the cap over Wayland.
 
 The final row also carries `process_rss` in GiB for the process that owns the game window. MangoApp leaves it blank when the PID or resident page count is unavailable. Older snapshots without this column still work.
 
 View reads fresh snapshots for the running game and excludes intervals that cross a wake or game change. It averages the most recent second for frame rate. After 100 consecutive frames, P99 is the nearest-rank 99th percentile of frame time. The 1% low is 1,000 divided by the mean duration in milliseconds of the slowest 1% of frames, rounding the sample count up.
 
 The Flatpak needs read access to `xdg-run/armada-view-frames`. Periodic MangoHud CSV logs remain a fallback for frame rate and frame time. They cannot establish per-frame percentiles or the active limit.
+
+## Verify on a device
+
+Leave Steam's overlay hidden. In a game that can sustain 60 FPS, open **Performance** on the lower display. Set the cap to 30, then 60, then turn it off. The target should change from 33.3 ms to 16.7 ms and then disappear. The measured FPS should remain visible.
+
+Suspend and wake while the graph is open. Check that the chart starts fresh and the 1% low returns after 100 new frames. A short hitch during play should stay visible.

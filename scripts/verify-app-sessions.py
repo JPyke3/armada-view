@@ -29,6 +29,7 @@ PATCH_NAMES = (
     "0049-armada-app-session-strip.patch",
     "0050-keep-first-wayland-frame.patch",
     "0051-refresh-shared-memory-buffers.patch",
+    "0052-report-the-active-frame-limit.patch",
 )
 BASE_PATHS = ("src", "protocol", "meson.build", "meson_options.txt")
 # Terra's OGC pin 4246b87f49d6116d5f863131dcc401fc52840644 plus Armada
