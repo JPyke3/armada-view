@@ -460,8 +460,10 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     )?;
     expect_title(display, "Armada View - 620 no art")?;
     write_atomic(&focus, r#"{"appid":730,"name":"Counter-Strike 2"}"#)?;
-    let title = expect_title(display, "Armada View - 730 no art")?;
-    while_focused(&focus, || wait_for_missing(stamp, evidence, &title))?;
+    while_focused(&focus, || {
+        let title = expect_title(display, "Armada View - 730 no art")?;
+        wait_for_missing(stamp, evidence, &title)
+    })?;
     let hero = stamp
         .runtime_dir
         .join("steam/appcache/librarycache/570/library_hero.png");
@@ -469,15 +471,30 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     for id in 541..=570 {
         write_atomic(&focus, &format!(r#"{{"appid":{id}}}"#))?;
     }
-    let title = expect_title(display, "Armada View - 570")?;
     while_focused(&focus, || {
+        let title = expect_title(display, "Armada View - 570")?;
         wait_for_hero(stamp, evidence, "highlight", &title, false)
     })?;
-    write_atomic(&registry, r#""RunningAppID" "440""#)?;
-    expect_title(display, "Armada View - 440 no art")?;
+    let grid = stamp.runtime_dir.join("steam/userdata/77/config/grid");
+    write_bytes(&grid.join("4294967295_hero.png"), HERO_PNG)?;
+    write_bytes(&grid.join("4294967295_logo.png"), LOGO_PNG)?;
+    write_atomic(&focus, r#"{"appid":4294967295,"account":77}"#)?;
+    while_focused(&focus, || {
+        let title = expect_title(display, "Armada View - 4294967295")?;
+        wait_for_hero(stamp, evidence, "shortcut", &title, true)
+    })?;
+    write_atomic(&focus, r#"{"appid":4294967295,"account":78}"#)?;
+    while_focused(&focus, || {
+        expect_title(display, "Armada View - 4294967295 no art")?;
+        write_atomic(&registry, r#""RunningAppID" "440""#)?;
+        expect_title(display, "Armada View - 440 no art")?;
+        Ok(())
+    })?;
     write_atomic(&focus, r#"{"appid":0}"#)?;
     write_atomic(&registry, r#""RunningAppID" "0""#)?;
-    expect_title(display, "Armada View - No game")?;
+    while_focused(&focus, || {
+        expect_title(display, "Armada View - No game").map(drop)
+    })?;
     expect_title(display, "Armada View - 620 no art")?;
     println!("steam-focus ok (grid, running game, clear and stale fallback)");
     Ok(())

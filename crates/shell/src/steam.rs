@@ -120,7 +120,28 @@ fn tracked_pid(action: &str, prefix: &str, suffix: &str) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
-pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Selection>> {
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Focus {
+    appid: u32,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    pub account: u32,
+}
+
+impl Focus {
+    pub fn selection(self) -> Selection {
+        match AppId::new(self.appid) {
+            Ok(id) => Selection::App {
+                id,
+                name: GameName::new(self.name.trim()).ok(),
+            },
+            Err(_) => Selection::None,
+        }
+    }
+}
+
+pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Focus>> {
     use iced::futures::SinkExt;
 
     iced::stream::channel(1, |mut output| async move {
@@ -141,31 +162,14 @@ pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Selection>> {
     })
 }
 
-fn read_focus(path: &Path) -> Option<Selection> {
+fn read_focus(path: &Path) -> Option<Focus> {
     let file = fs::File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
     let age = metadata.modified().ok()?.elapsed().ok()?;
     if !metadata.is_file() || metadata.len() > 8192 || age >= Duration::from_secs(2) {
         return None;
     }
-    parse_focus(&io::read_to_string(file).ok()?)
-}
-
-fn parse_focus(data: &str) -> Option<Selection> {
-    #[derive(Deserialize)]
-    struct Focus {
-        appid: u32,
-        #[serde(default)]
-        name: String,
-    }
-    let Focus { appid, name } = serde_json::from_str(data).ok()?;
-    Some(match AppId::new(appid) {
-        Ok(id) => Selection::App {
-            id,
-            name: GameName::new(name.trim()).ok(),
-        },
-        Err(_) => Selection::None,
-    })
+    serde_json::from_str(&io::read_to_string(file).ok()?).ok()
 }
 
 pub fn browsing_app(targets: Option<&Path>) -> Selection {
@@ -287,17 +291,23 @@ mod tests {
 
     #[test]
     fn highlight_distinguishes_a_filter_from_an_unavailable_observer() {
-        assert_eq!(parse_focus(r#"{"appid":0}"#), Some(Selection::None));
+        let parse_focus = |data| serde_json::from_str::<Focus>(data).ok();
+        let highlight = |data| parse_focus(data).map(Focus::selection);
+        assert_eq!(highlight(r#"{"appid":0}"#), Some(Selection::None));
         assert_eq!(
-            parse_focus(r#"{"appid":4294967295,"name":" Game "}"#),
+            highlight(r#"{"appid":4294967295,"name":" Game "}"#),
             Some(Selection::App {
                 id: AppId::new(u32::MAX).unwrap(),
                 name: GameName::new("Game").ok()
             })
         );
         assert_eq!(
-            parse_focus(r#"{"appid":7}"#),
-            Some(selection(AppId::new(7).ok()))
+            parse_focus(r#"{"appid":7,"account":77}"#),
+            Some(Focus {
+                appid: 7,
+                name: String::new(),
+                account: 77
+            })
         );
         for value in [
             "",
@@ -305,6 +315,7 @@ mod tests {
             "{}",
             r#"{"appid":-1}"#,
             r#"{"appid":4294967296}"#,
+            r#"{"appid":7,"account":"../77"}"#,
         ] {
             assert_eq!(parse_focus(value), None);
         }

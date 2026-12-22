@@ -112,7 +112,7 @@ struct Shell {
     power: Option<power::Monitor>,
     artwork: ArtworkScreen,
     images: ArtworkCache,
-    focus: Option<Selection>,
+    focus: Option<steam::Focus>,
     idle: Idle,
     settings: Settings,
     settings_path: Option<PathBuf>,
@@ -673,6 +673,7 @@ impl Shell {
                     &self.paths.steam_root,
                     selected,
                     Selection::None,
+                    0,
                     self.images.clone(),
                 )
             });
@@ -750,12 +751,15 @@ impl Shell {
             async move {
                 tokio::task::spawn_blocking(move || {
                     let running = steam::running_app(&root, &registry, proc.as_deref())?;
+                    let account = focus.as_ref().map_or(0, |focus| focus.account);
                     let browsing = if running == Selection::None {
-                        focus.unwrap_or_else(|| steam::browsing_app(targets.as_deref()))
+                        focus
+                            .map(steam::Focus::selection)
+                            .unwrap_or_else(|| steam::browsing_app(targets.as_deref()))
                     } else {
                         Selection::None
                     };
-                    load_library(&root, running, browsing, images)
+                    load_library(&root, running, browsing, account, images)
                 })
                 .await
                 .map_err(|err| err.to_string())?
@@ -793,7 +797,7 @@ impl Shell {
 enum Message {
     Animate,
     Poll,
-    Focus(Option<Selection>),
+    Focus(Option<steam::Focus>),
     Library(Result<LibraryFrame, String>),
     Activity { wake: bool },
     Navigate(Action),
@@ -959,6 +963,7 @@ fn load_library(
     root: &Path,
     running: Selection,
     browsing: Selection,
+    account: u32,
     mut images: ArtworkCache,
 ) -> Result<LibraryFrame, String> {
     let running = fill_name(root, running)?;
@@ -970,16 +975,22 @@ fn load_library(
     let (hero, logo) = if let Selection::App { id, .. } = &selection {
         let cache = root.join("appcache/librarycache");
         let app = cache.join(id.to_string());
-        let hero = library_asset([
+        let grid = (account != 0).then(|| root.join(format!("userdata/{account}/config/grid")));
+        let custom = |kind: &'static str| {
+            grid.iter().flat_map(move |dir| {
+                ["png", "jpg", "jpeg"].map(|ext| dir.join(format!("{id}_{kind}.{ext}")))
+            })
+        };
+        let hero = library_asset(custom("hero").chain([
             app.join("library_hero.jpg"),
             app.join("library_hero.png"),
             cache.join(format!("{id}_library_hero.jpg")),
-        ])?
+        ]))
         .or_else(|| logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"]));
-        let logo = library_asset([app.join("logo.png"), cache.join(format!("{id}_logo.png"))])
-            .ok()
-            .flatten()
-            .or_else(|| logo::find_hashed(&app, &["logo.png"]));
+        let logo = library_asset(
+            custom("logo").chain([app.join("logo.png"), cache.join(format!("{id}_logo.png"))]),
+        )
+        .or_else(|| logo::find_hashed(&app, &["logo.png"]));
         (hero, logo)
     } else {
         (None, None)
@@ -1021,18 +1032,11 @@ fn fill_name(root: &Path, selection: Selection) -> Result<Selection, String> {
     }
 }
 
-fn library_asset(
-    candidates: impl IntoIterator<Item = PathBuf>,
-) -> Result<Option<(PathBuf, fs::Metadata)>, String> {
-    for path in candidates {
-        match path.metadata() {
-            Ok(meta) if meta.is_file() => return Ok(Some((path, meta))),
-            Ok(_) => continue,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("reading {}: {err}", path.display())),
-        }
-    }
-    Ok(None)
+fn library_asset(candidates: impl IntoIterator<Item = PathBuf>) -> Option<(PathBuf, fs::Metadata)> {
+    candidates.into_iter().find_map(|path| {
+        let metadata = path.metadata().ok()?;
+        metadata.is_file().then_some((path, metadata))
+    })
 }
 
 fn read_device_env(source: &DeviceEnv) -> Result<String, String> {
