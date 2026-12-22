@@ -54,7 +54,19 @@ pub(super) struct Pacing {
     pub now: Instant,
     pub fps: Option<f32>,
     pub frame_ms: Option<f32>,
+    pub limit: Option<u16>,
+    pub tail: Option<FrameTail>,
     pub history: Vec<FrameSample>,
+}
+
+pub(super) struct FrameTail {
+    pub low_fps: f32,
+    pub p99_ms: f32,
+}
+
+enum Source {
+    MangoHud,
+    Gamescope,
 }
 
 pub(super) struct Telemetry {
@@ -138,7 +150,7 @@ fn latest_log(root: &Path, now: Instant, game: Game) -> Option<(Device, Option<P
             metadata.is_file().then(|| (modified, entry.path()))
         })
         .max()?;
-    read_current_log(&path, now, game)
+    read_current_log(&path, now, game, Source::MangoHud)
 }
 
 // The optional host publisher atomically replaces a regular file, with the same
@@ -150,13 +162,39 @@ fn read_relay(root: &Path, now: Instant, game: Game) -> Option<Pacing> {
     if !path.symlink_metadata().ok()?.is_file() {
         return None;
     }
-    let (_, pacing) = read_current_log(&path, now, game)?;
+    let (_, pacing) = read_current_log(&path, now, game, Source::Gamescope)?;
     let mut pacing = pacing?;
     pacing.frame_ms?;
-    if pacing.fps.is_none() {
-        pacing.fps = relay_fps(&pacing.history);
-    }
+    let frames = consecutive(&pacing.history);
+    pacing.fps = pacing.fps.or_else(|| relay_fps(frames));
+    pacing.tail = frame_tail(frames);
     Some(pacing)
+}
+
+fn consecutive(history: &[FrameSample]) -> &[FrameSample] {
+    let gap = history.windows(2).rposition(|pair| {
+        let (older, newer) = (&pair[0], &pair[1]);
+        let Some(ms) = newer.ms else { return true };
+        let receive_ms = newer.at.duration_since(older.at).as_secs_f32() * 1_000.0;
+        older.ms.is_none() || (receive_ms - ms).abs() > (ms * 0.5).max(2.0)
+    });
+    &history[gap.map_or(0, |i| i + 1)..]
+}
+
+fn frame_tail(run: &[FrameSample]) -> Option<FrameTail> {
+    if run.len() < 100 {
+        return None;
+    }
+    let mut ms = run
+        .iter()
+        .map(|frame| frame.ms)
+        .collect::<Option<Vec<_>>>()?;
+    ms.sort_unstable_by(f32::total_cmp);
+    let slowest = &ms[ms.len() - ms.len().div_ceil(100)..];
+    Some(FrameTail {
+        low_fps: 1_000.0 * slowest.len() as f32 / slowest.iter().sum::<f32>(),
+        p99_ms: ms[(ms.len() * 99).div_ceil(100) - 1],
+    })
 }
 
 fn relay_fps(history: &[FrameSample]) -> Option<f32> {
@@ -165,17 +203,11 @@ fn relay_fps(history: &[FrameSample]) -> Option<f32> {
     let mut total_ms = 0.0;
     for pair in history.windows(2).rev() {
         let (older, newer) = (&pair[0], &pair[1]);
-        if older.ms.is_none() || latest.duration_since(older.at) > RELAY_FPS_WINDOW {
-            break;
-        }
-        let Some(ms) = newer.ms else { break };
-        // Receiver timestamps are noisy. Use them to detect gaps, not as frame durations.
-        let receive_ms = newer.at.duration_since(older.at).as_secs_f32() * 1_000.0;
-        if (receive_ms - ms).abs() > (ms * 0.5).max(2.0) {
+        if latest.duration_since(older.at) > RELAY_FPS_WINDOW {
             break;
         }
         count += 1;
-        total_ms += ms;
+        total_ms += newer.ms?;
     }
     if count < 2 {
         return None;
@@ -184,7 +216,12 @@ fn relay_fps(history: &[FrameSample]) -> Option<f32> {
     (fps <= 10_000.0).then_some(fps)
 }
 
-fn read_current_log(path: &Path, now: Instant, game: Game) -> Option<(Device, Option<Pacing>)> {
+fn read_current_log(
+    path: &Path,
+    now: Instant,
+    game: Game,
+    source: Source,
+) -> Option<(Device, Option<Pacing>)> {
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
     let age = metadata.modified().ok()?.elapsed().ok()?;
@@ -198,6 +235,7 @@ fn read_current_log(path: &Path, now: Instant, game: Game) -> Option<(Device, Op
         now,
         latest_at,
         game.since.max(now.checked_sub(WINDOW)?),
+        source,
     )
 }
 
@@ -207,6 +245,7 @@ fn read_log(
     now: Instant,
     latest_at: Instant,
     start: Instant,
+    source: Source,
 ) -> Option<(Device, Option<Pacing>)> {
     let mut head = Vec::new();
     (&mut file)
@@ -279,6 +318,13 @@ fn read_log(
             now,
             fps,
             frame_ms,
+            limit: match source {
+                Source::MangoHud => None,
+                Source::Gamescope => value("fps_limit")
+                    .and_then(|s| s.parse().ok())
+                    .filter(|fps| (1..=1000).contains(fps)),
+            },
+            tail: None,
             history,
         })
     } else {
@@ -425,7 +471,14 @@ mod tests {
 
     fn from_csv(csv: &str) -> Option<(Device, Option<Pacing>)> {
         let now = Instant::now();
-        read_log(Cursor::new(csv), csv.len() as u64, now, now, now - WINDOW)
+        read_log(
+            Cursor::new(csv),
+            csv.len() as u64,
+            now,
+            now,
+            now - WINDOW,
+            Source::MangoHud,
+        )
     }
 
     #[test]
@@ -453,6 +506,7 @@ mod tests {
             now,
             now,
             now - Duration::from_secs(2),
+            Source::MangoHud,
         )
         .unwrap();
         let pacing = pacing.unwrap();
@@ -519,7 +573,58 @@ mod tests {
     }
 
     #[test]
+    fn only_a_continuous_game_relay_reports_percentiles_and_a_limit() {
+        use std::fmt::Write;
+        let root = std::env::temp_dir().join(format!("armada-view-tail-{}", std::process::id()));
+        let path = root.join("620/gamescope.csv");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut csv = String::from("fps,frametime,elapsed,fps_limit\n");
+        let mut elapsed = 0_u64;
+        let game = Game {
+            id: 620,
+            since: Instant::now() - WINDOW,
+        };
+        for i in 1..=200 {
+            let ms = match i {
+                100 => 40,
+                199 => 25,
+                200 => 60,
+                _ => 16,
+            };
+            elapsed += ms * 1_000_000;
+            writeln!(csv, ",{ms},{elapsed},60").unwrap();
+            if matches!(i, 99 | 100 | 200) {
+                fs::write(&path, &csv).unwrap();
+                let frame = read_relay(&root, Instant::now(), game).unwrap();
+                assert_eq!(frame.limit, Some(60));
+                match i {
+                    99 => assert!(frame.tail.is_none()),
+                    100 => {
+                        let tail = frame.tail.unwrap();
+                        assert_eq!(tail.p99_ms, 16.0);
+                        assert_eq!(tail.low_fps, 25.0);
+                    }
+                    _ => {
+                        let tail = frame.tail.unwrap();
+                        assert_eq!(tail.p99_ms, 25.0);
+                        assert_eq!(tail.low_fps, 20.0);
+                    }
+                }
+            }
+        }
+        let periodic = from_csv(&csv).unwrap().1.unwrap();
+        assert!(periodic.limit.is_none() && periodic.tail.is_none());
+        assert!(read_relay(&root, Instant::now(), Game { id: 42, ..game }).is_none());
+        writeln!(csv, ",16,{},0", elapsed + 1_000_000_000).unwrap();
+        fs::write(&path, csv).unwrap();
+        let after_gap = read_relay(&root, Instant::now(), game).unwrap();
+        assert!(after_gap.tail.is_none() && after_gap.limit.is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn relay_fps_uses_only_a_recent_run_of_consecutive_valid_intervals() {
+        let rate = |samples: &[FrameSample]| relay_fps(consecutive(samples));
         let start = Instant::now();
         let frame = |at, ms| FrameSample {
             at: start + Duration::from_millis(at),
@@ -532,11 +637,11 @@ mod tests {
             frame(250, Some(50.0)),
             frame(300, Some(50.0)),
         ];
-        assert_eq!(relay_fps(&frames[..4]), None);
-        assert_eq!(relay_fps(&frames), Some(20.0));
-        assert_eq!(relay_fps(&[frame(250, None), frame(300, Some(50.0))]), None);
+        assert_eq!(rate(&frames[..4]), None);
+        assert_eq!(rate(&frames), Some(20.0));
+        assert_eq!(rate(&[frame(250, None), frame(300, Some(50.0))]), None);
         assert_eq!(
-            relay_fps(&[
+            rate(&[
                 frame(0, Some(800.0)),
                 frame(800, Some(800.0)),
                 frame(1600, Some(800.0))

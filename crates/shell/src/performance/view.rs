@@ -163,7 +163,15 @@ fn frame(pacing: &Pacing, scale: f32) -> Element<'_, Message> {
             INK,
             scale
         ),
-        metric("1% low", None, MINT, scale),
+        metric(
+            "1% low",
+            pacing
+                .tail
+                .as_ref()
+                .map(|tail| format!("{:.0} FPS", tail.low_fps)),
+            MINT,
+            scale
+        ),
     ]
     .spacing(34.0 * scale);
     let title = row![
@@ -172,14 +180,24 @@ fn frame(pacing: &Pacing, scale: f32) -> Element<'_, Message> {
         copy("Last 12 seconds", 28.0, MUTED, scale),
     ]
     .align_y(Vertical::Center);
-    let legend = row![
-        copy("No target reported", 27.0, MUTED, scale),
-        Space::with_width(Fill),
-        copy("P99", 28.0, INK, scale),
-        Space::with_width(20.0 * scale),
-        copy("—", 28.0, MUTED, scale),
-    ]
-    .align_y(Vertical::Center);
+    let mut legend = row![].height(34.0 * scale).align_y(Vertical::Center);
+    if let Some(limit) = pacing.limit {
+        let target = 1_000.0 / f32::from(limit);
+        legend = legend.push(copy(
+            format!("{limit} FPS limit · {target:.1} ms"),
+            27.0,
+            AMBER,
+            scale,
+        ));
+    }
+    if let Some(tail) = &pacing.tail {
+        legend = legend.push(Space::with_width(Fill)).push(copy(
+            format!("P99  {:.1} ms", tail.p99_ms),
+            28.0,
+            INK,
+            scale,
+        ));
+    }
     let graph = card(
         column![title, chart::chart(pacing, scale), legend]
             .spacing(8.0 * scale)

@@ -1,5 +1,5 @@
 use super::super::{telemetry::Pacing, WINDOW};
-use super::MINT;
+use super::{AMBER, MINT};
 use crate::style::{MUTED, OUTLINE};
 use crate::Message;
 use iced::alignment::{Horizontal, Vertical};
@@ -36,11 +36,13 @@ impl canvas::Program<Message> for FrameChart<'_> {
         let end = (bounds.width - 152.0 * scale).max(0.0);
         let top = 23.0 * scale;
         let bottom = bounds.height - 3.0 * scale;
+        let target = self.pacing.limit.map(|fps| 1_000.0 / f32::from(fps));
         let peak = self
             .pacing
             .history
             .iter()
             .filter_map(|sample| sample.ms)
+            .chain(target)
             .reduce(f32::max);
         if let Some(peak) = peak {
             let max = (peak / 20.0).ceil().max(2.0) * 20.0;
@@ -60,6 +62,12 @@ impl canvas::Program<Message> for FrameChart<'_> {
                 );
             }
 
+            if let Some(ms) = target {
+                frame.stroke(
+                    &Path::line(Point::new(0.0, y(ms)), Point::new(end, y(ms))),
+                    Stroke::default().with_color(AMBER).with_width(1.5 * scale),
+                );
+            }
             let mut run = Vec::new();
             let mut previous = None;
             for sample in &self.pacing.history {
