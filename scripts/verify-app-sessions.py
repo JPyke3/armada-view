@@ -24,11 +24,11 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PATCH_NAMES = ("0035-armada-app-session-control.patch", "0036-armada-app-session-strip.patch")
+PATCH_NAMES = ("0048-armada-app-session-control.patch", "0049-armada-app-session-strip.patch")
 BASE_PATHS = ("src", "protocol", "meson.build", "meson_options.txt")
 # Terra's OGC pin 4246b87f49d6116d5f863131dcc401fc52840644 plus Armada
-# 7c40e676 patches through 0034. Submodule contents are outside the fingerprint.
-BASE_HASH = "4563985b66e8e6a7c8ddbdd2efb116d3e84be5f17c6084267a20068836df76e0"
+# 83ab7190 patches through 0047. Submodule contents are outside the fingerprint.
+BASE_HASH = "362592f4c74f8fe48cda58fa82d6366b7b97aaa3ee54d1d4687c3a0362a1f306"
 MANAGER = "armada_session_manager_v1"
 WIDTH, HEIGHT = 1240, 1080
 BAR_WIDTH, STRIP = 320, 104
@@ -47,7 +47,7 @@ def patch_check(source, patch_dir):
         for name in BASE_PATHS:
             path = source / name
             if path.is_dir():
-                shutil.copytree(path, scratch / name, ignore=shutil.ignore_patterns("*.orig", "*.rej"))
+                shutil.copytree(path, scratch / name, ignore=shutil.ignore_patterns("*.orig", "*.rej", "reshade"))
             else:
                 shutil.copyfile(path, scratch / name)
         digest = hashlib.sha256()
@@ -467,7 +467,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("patch-check", help="check both patches against the exact prepared Gamescope source")
     check.add_argument("--source", type=Path, required=True,
-                       help="OGC 4246b87f Gamescope tree with Armada 7c40e676 patches through 0034")
+                       help="OGC 4246b87f Gamescope tree with Armada 83ab7190 patches through 0047")
     check.add_argument("--patch-dir", type=Path, required=True,
                        help="Armada checkout's packages/gamescope/patches directory")
     run = commands.add_parser("smoke", help="run the native Wayland protocol and pixel checks")
