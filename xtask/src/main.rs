@@ -542,7 +542,7 @@ fn wait_for_missing(stamp: &Instance, evidence: &Path, title: &str) -> Result<()
         let moon = png_pixel(&png, 620, 261)?;
         let mean = png_mean(&png)?;
         let size = png_size(&png)?;
-        let (_, peak) = label_band(&png)?;
+        let (_, peak) = label_band(&png, "500x160+370+460")?;
         let same = selected.exists() && same_bytes(&png, &selected)?;
         if near(corner, FIELD)
             && !near(moon, MOON)
@@ -819,18 +819,18 @@ fn painted_quiet(path: &Path) -> Result<bool, String> {
     if !near(corner, FIELD) || png_size(path)? != thor_bottom_px() {
         return Ok(false);
     }
-    let (spread, peak) = label_band(path)?;
+    let (spread, peak) = label_band(path, "1120x430+50+430")?;
     Ok(spread > 0.02 && peak > 0.4)
 }
 
-fn label_band(path: &Path) -> Result<(f32, f32), String> {
+fn label_band(path: &Path, area: &str) -> Result<(f32, f32), String> {
     let output = Command::new("convert")
         .arg(path)
         .args([
             "-alpha",
             "off",
             "-crop",
-            "1120x430+50+430",
+            area,
             "+repage",
             "-format",
             "%[fx:standard_deviation] %[fx:maxima]",
