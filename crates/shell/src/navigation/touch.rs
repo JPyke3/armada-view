@@ -3,15 +3,25 @@ use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Shell, Widget};
 use iced::{
     event, touch, window, Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
 };
+use std::cell::Cell;
 
 pub(crate) fn single_contact<'a, Message: 'a>(
     controls: Element<'a, Message>,
     simulate_touch: bool,
+    software_renderer: &'a Cell<bool>,
 ) -> Element<'a, Message> {
-    Element::new(SingleContact(controls, simulate_touch))
+    Element::new(SingleContact {
+        controls,
+        simulate_touch,
+        software_renderer,
+    })
 }
 
-struct SingleContact<'a, Message>(Element<'a, Message>, bool);
+struct SingleContact<'a, Message> {
+    controls: Element<'a, Message>,
+    simulate_touch: bool,
+    software_renderer: &'a Cell<bool>,
+}
 
 const MOUSE_FINGER: touch::Finger = touch::Finger(u64::MAX);
 
@@ -56,7 +66,7 @@ struct Contact {
 
 impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
     fn size(&self) -> Size<Length> {
-        self.0.as_widget().size()
+        self.controls.as_widget().size()
     }
 
     fn tag(&self) -> tree::Tag {
@@ -68,11 +78,11 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
     }
 
     fn children(&self) -> Vec<Tree> {
-        vec![Tree::new(self.0.as_widget())]
+        vec![Tree::new(self.controls.as_widget())]
     }
 
     fn diff(&self, tree: &mut Tree) {
-        tree.children[0].diff(self.0.as_widget());
+        tree.children[0].diff(self.controls.as_widget());
     }
 
     fn layout(
@@ -81,7 +91,9 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        self.0
+        self.software_renderer
+            .set(matches!(renderer, Renderer::Secondary(_)));
+        self.controls
             .as_widget()
             .layout(&mut tree.children[0], renderer, limits)
     }
@@ -96,7 +108,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         cursor: mouse::Cursor,
         viewport: &Rectangle,
     ) {
-        self.0.as_widget().draw(
+        self.controls.as_widget().draw(
             &tree.children[0],
             renderer,
             theme,
@@ -114,7 +126,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         renderer: &Renderer,
         operation: &mut dyn Operation,
     ) {
-        self.0
+        self.controls
             .as_widget()
             .operate(&mut tree.children[0], layout, renderer, operation);
     }
@@ -127,9 +139,13 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         viewport: &Rectangle,
         renderer: &Renderer,
     ) -> mouse::Interaction {
-        self.0
-            .as_widget()
-            .mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        self.controls.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
     }
 
     fn overlay<'a>(
@@ -139,7 +155,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         renderer: &Renderer,
         translation: Vector,
     ) -> Option<iced::advanced::overlay::Element<'a, Message, Theme, Renderer>> {
-        self.0
+        self.controls
             .as_widget_mut()
             .overlay(&mut tree.children[0], layout, renderer, translation)
     }
@@ -156,13 +172,13 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         viewport: &Rectangle,
     ) -> event::Status {
         let contact = tree.state.downcast_mut::<Option<Contact>>();
-        let event = if self.1 {
+        let event = if self.simulate_touch {
             mouse_as_touch(event, cursor, *contact)
         } else {
             event
         };
         let mut dispatch = |event, cursor| {
-            self.0.as_widget_mut().on_event(
+            self.controls.as_widget_mut().on_event(
                 &mut tree.children[0],
                 event,
                 layout,

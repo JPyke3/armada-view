@@ -59,7 +59,10 @@ impl Tween {
         };
     }
 
-    pub fn value(&self, now: Instant) -> f32 {
+    pub fn value(&self, now: Instant, animate: bool) -> f32 {
+        if !animate {
+            return self.to;
+        }
         if let Some((start, duration)) = self.span {
             let progress =
                 now.saturating_duration_since(start).as_secs_f32() / duration.as_secs_f32();
@@ -231,6 +234,15 @@ impl<Message> Slide<'_, Message> {
 
 fn child(layout: Layout<'_>) -> Layout<'_> {
     layout.children().next().unwrap()
+}
+
+#[test]
+fn software_navigation_uses_the_target_position_immediately() {
+    let start = Instant::now();
+    let mut tab = Tween::default();
+    tab.start(0.0, 2.0, start, 290);
+    assert_eq!(tab.value(start, true), 0.0);
+    assert_eq!(tab.value(start, false), 2.0);
 }
 
 #[test]

@@ -38,6 +38,7 @@ use motion::{AmbientFrame, Motion};
 use navigation::{Action, Footer, Frame, Navigation, Screen};
 use performance::Performance;
 use settings::Settings;
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::num::NonZeroU64;
@@ -123,6 +124,7 @@ struct Shell {
     settings_error: Option<&'static str>,
     navigation: Navigation,
     motion: Motion,
+    software_renderer: Cell<bool>,
     apps: apps::Apps,
     sessions: Result<session::Sessions, apps::launch::Failure>,
     session_frame: session::Frame,
@@ -188,6 +190,7 @@ impl Shell {
             settings_error,
             navigation: Navigation::default(),
             motion: Motion::default(),
+            software_renderer: Cell::default(),
             apps: apps::Apps::default(),
             sessions: sessions.and_then(|(wm, pixels)| {
                 session::Sessions::start(wm, pixels).map_err(|err| {
@@ -371,9 +374,12 @@ impl Shell {
                     self.motion.tab = Default::default();
                 }
                 (Some(from), Some(to)) => {
-                    self.motion
-                        .tab
-                        .start(self.motion.tab.value(now), to, now, 290);
+                    self.motion.tab.start(
+                        self.motion.tab.value(now, !self.software_renderer.get()),
+                        to,
+                        now,
+                        290,
+                    );
                     self.motion.page.start((to - from).signum(), 0.0, now, 320);
                 }
                 (_, None) => self.motion = Motion::default(),
@@ -442,14 +448,19 @@ impl Shell {
         };
         let now = Instant::now();
         let size = state.layout_size();
+        let controls =
+            |page| navigation::single_contact(page, state.windowed, &state.software_renderer);
         if let session::Mode::Overview(selected) = state.session_frame.mode {
-            return navigation::single_contact(
-                session_ui::overview(state.session_cards(), selected, size),
-                state.windowed,
-            );
+            return controls(session_ui::overview(state.session_cards(), selected, size));
         }
+        let animate = !state.software_renderer.get();
         if let Some(start) = state.idle.ambient_since() {
-            return state.game_view(size, Some(AmbientFrame::at(start, now)));
+            let at = if animate {
+                now
+            } else {
+                start + AmbientFrame::DURATION
+            };
+            return state.game_view(size, Some(AmbientFrame::at(start, at)));
         }
         let screen = state.navigation.screen();
         let settings = screen == Screen::Settings;
@@ -471,11 +482,16 @@ impl Shell {
                 state.settings_error,
             )),
         };
-        let mut artwork = state.game_view(size, None);
+        let fullscreen = settings && state.control.fullscreen();
+        let mut artwork = if fullscreen || (!animate && sheet.is_some()) {
+            Space::new(Fill, Fill).into()
+        } else {
+            state.game_view(size, None)
+        };
         if screen == Screen::Game && !state.session_frame.apps.is_empty() {
             artwork = stack![artwork, session_ui::dock(state.session_cards(), size)].into();
         }
-        Navigation::view(
+        controls(Navigation::view(
             Frame {
                 artwork,
                 status: state.status.view(size),
@@ -490,15 +506,14 @@ impl Shell {
                 } else {
                     None
                 },
-                fullscreen: settings && state.control.fullscreen(),
+                fullscreen,
                 size,
-                sheet_lift: state.motion.sheet.value(now),
-                page_offset: state.motion.page.value(now),
-                tab_position: state.motion.tab.value(now),
+                sheet_lift: state.motion.sheet.value(now, animate),
+                page_offset: state.motion.page.value(now, animate),
+                tab_position: state.motion.tab.value(now, animate),
             },
-            state.windowed,
             Message::Navigate,
-        )
+        ))
     }
 
     fn session_cards(&self) -> Vec<session_ui::Card<'_>> {
@@ -622,11 +637,12 @@ impl Shell {
             .idle
             .ambient_since()
             .is_some_and(|start| now.saturating_duration_since(start) < AmbientFrame::DURATION);
-        let animate = if state.motion.active(now) || ambient_animating {
-            iced::time::every(Duration::from_millis(16)).map(|_| Message::Animate)
-        } else {
-            Subscription::none()
-        };
+        let animate =
+            if !state.software_renderer.get() && (state.motion.active(now) || ambient_animating) {
+                iced::time::every(Duration::from_millis(16)).map(|_| Message::Animate)
+            } else {
+                Subscription::none()
+            };
         let fullscreen = if matches!(state.sessions, Err(apps::launch::Failure::NoBottom)) {
             Subscription::none()
         } else {
