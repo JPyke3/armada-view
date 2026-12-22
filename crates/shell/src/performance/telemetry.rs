@@ -164,8 +164,15 @@ fn read_relay(root: &Path, now: Instant, game: Game) -> Option<Pacing> {
     }
     let (_, pacing) = read_current_log(&path, now, game, Source::Gamescope)?;
     let mut pacing = pacing?;
-    pacing.frame_ms?;
+    let first = pacing.history.first()?;
+    if first
+        .ms
+        .is_some_and(|ms| ms > first.at.duration_since(game.since).as_secs_f32() * 1_000.0)
+    {
+        pacing.history.remove(0);
+    }
     let frames = consecutive(&pacing.history);
+    frames.last()?.ms?;
     pacing.fps = pacing.fps.or_else(|| relay_fps(frames));
     pacing.tail = frame_tail(frames);
     Some(pacing)
@@ -569,6 +576,31 @@ mod tests {
         let fallback = telemetry.read(Instant::now(), Some(game)).1.unwrap();
         assert_eq!(fallback.fps, Some(60.0));
         assert_eq!(fallback.frame_ms, Some(16.667));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wake_excludes_the_frame_that_spanned_sleep_but_keeps_game_stalls() {
+        use crate::performance::{Performance, Section};
+
+        let root = std::env::temp_dir().join(format!("armada-view-wake-{}", std::process::id()));
+        let path = root.join("620/gamescope.csv");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "fps,frametime,elapsed\n,16,16000000\n,2400,2416000000\n,16,2432000000\n,250,2682000000\n",
+        )
+        .unwrap();
+        let now = Instant::now();
+        let mut panel = Performance::default();
+        panel.set_game(Some(620));
+        panel.select(Section::Memory);
+        panel.poll(now - Duration::from_secs(2), false);
+        panel.resume(now - Duration::from_millis(500));
+        assert_eq!(panel.section, Section::Memory);
+        let frame = read_relay(&root, now, panel.game.unwrap()).unwrap();
+        assert_eq!(frame.history.len(), 2);
+        assert_eq!(frame.history[1].ms, Some(250.0));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -710,15 +710,17 @@ impl Shell {
         if self.power.is_none() {
             self.power = power::Monitor::from_env(&self.host);
         }
-        let resumed = self
+        let woke = self
             .power
             .as_mut()
             .is_some_and(|power| power.poll(&mut self.host));
         let phase = visible(&self.host);
         let now = Instant::now();
+        let resumed = woke || (previous == VisiblePhase::Suspended && phase != previous);
         if resumed {
             self.idle.interact(now);
             self.library_poll = None;
+            self.performance.resume(now);
         }
         let showing_performance =
             phase == VisiblePhase::Presenting && self.navigation.screen() == Screen::Performance;

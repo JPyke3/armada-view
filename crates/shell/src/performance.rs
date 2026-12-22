@@ -52,10 +52,24 @@ impl Performance {
                 id,
                 since: Instant::now(),
             });
-            self.pacing = None;
-            self.device = Device::default();
-            self.last_poll = None;
+            self.clear_samples();
         }
+    }
+
+    pub fn resume(&mut self, now: Instant) {
+        if let Some(game) = &mut self.game {
+            game.since = now;
+        }
+        self.clear_samples();
+    }
+
+    fn clear_samples(&mut self) {
+        self.pacing = None;
+        self.device = Device::default();
+        self.battery = Battery::default();
+        self.last_poll = None;
+        self.last_battery_poll = None;
+        self.telemetry.reset();
     }
 
     pub fn battery_percent(&self) -> Option<u8> {
@@ -64,13 +78,7 @@ impl Performance {
 
     pub fn poll(&mut self, now: Instant, active: bool) {
         if !active {
-            self.section = Section::Frame;
-            self.pacing = None;
-            self.device = Device::default();
-            self.battery = Battery::default();
-            self.last_poll = None;
-            self.last_battery_poll = None;
-            self.telemetry.reset();
+            self.clear_samples();
             return;
         }
         if self

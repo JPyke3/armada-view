@@ -86,7 +86,7 @@ GitHub Actions builds both packages on pushes and pull requests. Publishing a Gi
 
 ## Performance overlay
 
-Open **Controls > Performance** while a game is running. The [R1 MangoApp exporter](integration/mangohud/README.md) supplies up to 12 seconds of frame times, even with Steam's overlay hidden. Frame pacing shows FPS, frame time, and the Gamescope limit when reported. P99 and 1% low appear after 100 consecutive samples. A game change resets the chart. Stale readings clear after three seconds.
+Open **Controls > Performance** while a game is running. The [R1 MangoApp exporter](integration/mangohud/README.md) supplies up to 12 seconds of frame times, even with Steam's overlay hidden. Frame pacing shows FPS, frame time, and the Gamescope limit when reported. P99 and 1% low appear after 100 consecutive samples. The chart resets when you switch games or wake the handheld. Stale readings clear after three seconds.
 
 Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. Unavailable sensor values stay blank.
 
