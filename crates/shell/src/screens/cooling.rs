@@ -1,6 +1,6 @@
 use super::{drag, ui, Action, Modal, SettingsUi};
 use armada_control_client::{Client, Error, Method};
-use iced::widget::{column, container, row, text_input, Space};
+use iced::widget::{button, column, container, row, text_input, Space};
 use iced::{
     alignment::{Horizontal, Vertical},
     Fill,
@@ -8,12 +8,21 @@ use iced::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 
 #[derive(Clone, PartialEq)]
 struct Curve {
     label: String,
     points: Vec<(i16, u8)>,
     response: Response,
+}
+
+impl Curve {
+    fn temperature_range(&self, index: usize) -> RangeInclusive<i16> {
+        let low = index.checked_sub(1).map_or(-40, |i| self.points[i].0);
+        let high = self.points.get(index + 1).map_or(150, |point| point.0);
+        low..=high
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq)]
@@ -283,8 +292,7 @@ impl Cooling {
         if i >= curve.points.len() {
             return;
         }
-        let low = i.checked_sub(1).map_or(-40, |j| curve.points[j].0);
-        let high = curve.points.get(i + 1).map_or(150, |point| point.0);
+        let (low, high) = curve.temperature_range(i).into_inner();
         curve.points[i] = (temp.clamp(low, high), pwm);
         self.point = i;
         self.sync_point();
@@ -305,9 +313,7 @@ impl Cooling {
         let Some(curve) = self.curve_mut() else {
             return Ok(());
         };
-        if i.checked_sub(1).is_some_and(|i| temp < curve.points[i].0)
-            || curve.points.get(i + 1).is_some_and(|point| temp > point.0)
-        {
+        if !curve.temperature_range(i).contains(&temp) {
             return Err("Temperature must stay between the neighboring points.");
         }
         curve.points[i] = (temp, pwm);
@@ -371,6 +377,16 @@ impl Cooling {
             self.point = 0;
             self.sync_point();
         }
+    }
+
+    pub(super) fn suggest_name(&mut self) {
+        let mut number = 1;
+        while self.draft.contains_key(&format!("custom_{number}"))
+            || self.saved.contains_key(&format!("custom_{number}"))
+        {
+            number += 1;
+        }
+        self.name = format!("Custom {number}");
     }
 
     pub(super) fn copy(&mut self) -> Result<(), &'static str> {
@@ -828,11 +844,38 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
             ui::modal("Options", ui::list(options))
         }
         Modal::FanExact => {
-            let input = |i: usize, label| {
-                text_input(label, state.exact[i].as_str())
-                    .size(32)
-                    .padding(18)
-                    .on_input(move |input| ui::msg(Action::FanExactInput(i, input)))
+            let input = |i: usize, label, range: RangeInclusive<i16>| {
+                let step = |delta| {
+                    let next = state.exact[i]
+                        .trim()
+                        .parse::<i16>()
+                        .ok()?
+                        .checked_add(delta)?;
+                    (ready && range.contains(&next))
+                        .then(|| Action::FanExactInput(i, next.to_string()))
+                };
+                let adjust = |symbol, delta| {
+                    button(container(iced::widget::text(symbol).size(46)).center(86))
+                        .padding(0)
+                        .on_press_maybe(step(delta).map(ui::msg))
+                        .style(|_, status| {
+                            let mut style = ui::button_style(status, false, true);
+                            if status == button::Status::Active {
+                                style.background = Some(ui::FIELD.into());
+                            }
+                            style
+                        })
+                };
+                row![
+                    adjust("-", -1),
+                    text_input(label, state.exact[i].as_str())
+                        .size(32)
+                        .padding(18)
+                        .on_input(move |input| ui::msg(Action::FanExactInput(i, input))),
+                    adjust("+", 1)
+                ]
+                .align_y(Vertical::Center)
+                .spacing(8)
             };
             let below_floor = curve.points.iter().any(|&(_, pwm)| pwm < state.floor());
             let mut content = column![
@@ -855,12 +898,21 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
                 ]
                 .align_y(Vertical::Center),
                 row![
-                    column![ui::muted("Temperature · °C"), input(0, "-40–150 °C")].spacing(6),
-                    column![ui::muted("Speed · raw PWM"), input(1, "0–255 PWM")].spacing(6)
+                    column![
+                        ui::muted("Temperature · °C"),
+                        input(0, "-40–150 °C", curve.temperature_range(state.point))
+                    ]
+                    .spacing(6),
+                    column![ui::muted("Speed · raw PWM"), input(1, "0–255 PWM", 0..=255)]
+                        .spacing(6)
                 ]
                 .spacing(18),
                 row![
-                    ui::action("Apply point", ready.then_some(Action::FanSetExact)),
+                    ui::push(
+                        "Apply point",
+                        ready.then_some(ui::msg(Action::FanSetExact)),
+                        true
+                    ),
                     ui::action("Add point", ready.then_some(Action::FanAddPoint)),
                     ui::action(
                         "Remove point",
@@ -878,7 +930,7 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
                         ready.then_some(Action::FanLowerFloor),
                     ));
             }
-            ui::modal("Exact values", ui::list(content))
+            ui::editor("Exact values", ui::list(content))
         }
         Modal::FanCopy => ui::modal(
             "Copy fan curve",
@@ -888,7 +940,11 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
                     .size(32)
                     .padding(18)
                     .on_input(|value| ui::msg(Action::FanName(value))),
-                ui::action("Create copy", ready.then_some(Action::FanCopy))
+                ui::push(
+                    "Create copy",
+                    ready.then_some(ui::msg(Action::FanCopy)),
+                    true
+                )
             ]
             .spacing(18)
             .into(),
@@ -1000,6 +1056,17 @@ mod tests {
             None,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn copies_have_distinct_names_without_typing() {
+        let mut state = state();
+        for name in ["custom_1", "custom_2"] {
+            state.suggest_name();
+            state.copy().unwrap();
+            assert_eq!(state.selected, name);
+            assert_eq!(state.curve().unwrap().points, state.saved["quiet"].points);
+        }
     }
 
     #[test]

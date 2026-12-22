@@ -743,9 +743,11 @@ impl SettingsUi {
                     self.brightness = Some(Live::new(value));
                     self.brightness_preview = None;
                 }
-                if matches!(modal, Modal::FanExact) {
-                    if let Some(fans) = &mut self.cooling {
-                        fans.sync_point();
+                if let Some(fans) = &mut self.cooling {
+                    match modal {
+                        Modal::FanExact => fans.sync_point(),
+                        Modal::FanCopy => fans.suggest_name(),
+                        _ => {}
                     }
                 }
                 self.modal = Some(modal);
@@ -803,8 +805,11 @@ impl SettingsUi {
                 }
             }
             Action::FanSetExact => {
-                if let Some(Err(error)) = self.cooling.as_mut().map(cooling::Cooling::set_exact) {
-                    self.error = Some(error.into());
+                if let Some(fans) = &mut self.cooling {
+                    match fans.set_exact() {
+                        Ok(()) => self.modal = None,
+                        Err(error) => self.error = Some(error.into()),
+                    }
                 }
             }
             Action::FanAddPoint => {
