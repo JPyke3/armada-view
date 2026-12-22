@@ -104,6 +104,7 @@ dependencies = [
  "freedesktop-desktop-entry",
  "freedesktop-icons",
  "iced",
+ "iced_tiny_skia",
  "image",
  "resvg",
  "rustix 1.1.6",

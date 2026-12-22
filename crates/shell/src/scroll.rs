@@ -64,6 +64,7 @@ enum Gesture {
         start: Point,
         pressed_at: Instant,
         sent_press: bool,
+        horizontal: bool,
     },
     Scrolling(Drag),
     Control,
@@ -390,22 +391,25 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                 } else {
                     Ignored
                 };
-                // Buttons also capture the press. Only an active grab owns movement.
-                let grabbed = status == Captured
-                    && self.content.as_widget().mouse_interaction(
+                let grab = if status == Captured {
+                    self.content.as_widget().mouse_interaction(
                         child,
                         frame.content,
                         cursor,
                         &child_viewport,
                         renderer,
-                    ) == mouse::Interaction::Grabbing;
-                let gesture = if grabbed {
+                    )
+                } else {
+                    mouse::Interaction::None
+                };
+                let gesture = if grab == mouse::Interaction::Grabbing {
                     Gesture::Control
                 } else {
                     Gesture::Pending {
                         start: position,
                         pressed_at: now,
                         sent_press,
+                        horizontal: grab == mouse::Interaction::ResizingHorizontally,
                     }
                 };
                 *interaction = Interaction::Touch(Contact { id, gesture });
@@ -450,8 +454,17 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                 }
                 Gesture::Pending {
                     start,
+                    horizontal: true,
+                    ..
+                } if (position.x - start.x).abs() > (position.y - start.y).abs() => {
+                    dispatch(event, cursor);
+                    Gesture::Control
+                }
+                Gesture::Pending {
+                    start,
                     pressed_at,
                     sent_press,
+                    ..
                 } => {
                     if sent_press {
                         dispatch(

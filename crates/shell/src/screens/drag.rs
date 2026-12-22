@@ -227,7 +227,13 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
         _: &Rectangle,
         _: &Renderer,
     ) -> mouse::Interaction {
-        if tree.state.downcast_ref::<Gesture>().active.is_some() {
+        let active = tree.state.downcast_ref::<Gesture>().active;
+        if matches!(
+            (self, active),
+            (Self::Rail(_), Some((Contact::Touch(_), _)))
+        ) {
+            mouse::Interaction::ResizingHorizontally
+        } else if active.is_some() {
             mouse::Interaction::Grabbing
         } else if cursor
             .position()
@@ -342,6 +348,7 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
                         gesture.last_rail_value = None;
                         if let Some(action) = match self {
                             Self::Graph(_) => Some(Action::FanSelectPoint(index)),
+                            Self::Rail(_) if matches!(contact, Contact::Touch(_)) => None,
                             Self::Rail(_) => self.change(position, bounds, gesture),
                         } {
                             publish(action);
@@ -436,4 +443,67 @@ pub(super) fn gradient(colors: &[Color]) -> Background {
 
 pub(super) fn solid_gradient() -> Background {
     gradient(&[ui::FIELD, ACCENT])
+}
+
+#[test]
+fn swiping_a_list_over_a_slider_does_not_edit_it() {
+    use iced::touch::Event::{FingerLifted, FingerMoved, FingerPressed};
+    use iced::widget::{column, Space};
+
+    let renderer = Renderer::Secondary(iced_tiny_skia::Renderer::new(
+        iced::Font::DEFAULT,
+        iced::Pixels(16.0),
+    ));
+    let view = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
+    let swipe = |end| {
+        let slider = Rail {
+            value: 0,
+            low: 0,
+            high: 100,
+            track: solid_gradient(),
+            change: Action::PercentEdit,
+            release: Some(Action::PercentCommit),
+            cancel: None,
+            enabled: true,
+        };
+        let mut list = crate::scroll::vertical(column![slider, Space::with_height(200)].into());
+        let mut tree = Tree::new(&list as &dyn Widget<Message, Theme, Renderer>);
+        let layout = list.layout(
+            &mut tree,
+            &renderer,
+            &layout::Limits::new(Size::ZERO, view.size()),
+        );
+        let mut messages = Vec::new();
+        let id = touch::Finger(1);
+        for event in [
+            FingerPressed {
+                id,
+                position: Point::new(100.0, 30.0),
+            },
+            FingerMoved { id, position: end },
+            FingerLifted { id, position: end },
+        ] {
+            list.on_event(
+                &mut tree,
+                Event::Touch(event),
+                Layout::new(&layout),
+                mouse::Cursor::Unavailable,
+                &renderer,
+                &mut iced::advanced::clipboard::Null,
+                &mut Shell::new(&mut messages),
+                &view,
+            );
+        }
+        messages
+    };
+    assert!(swipe(Point::new(102.0, 5.0)).is_empty());
+    for end in [Point::new(100.0, 30.0), Point::new(165.0, 32.0)] {
+        assert!(matches!(
+            swipe(end).as_slice(),
+            [
+                Message::Control(Action::PercentEdit(_)),
+                Message::Control(Action::PercentCommit)
+            ]
+        ));
+    }
 }
