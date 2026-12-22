@@ -24,7 +24,11 @@ import time
 
 
 ROOT = Path(__file__).resolve().parent.parent
-PATCH_NAMES = ("0048-armada-app-session-control.patch", "0049-armada-app-session-strip.patch")
+PATCH_NAMES = (
+    "0048-armada-app-session-control.patch",
+    "0049-armada-app-session-strip.patch",
+    "0050-keep-first-wayland-frame.patch",
+)
 BASE_PATHS = ("src", "protocol", "meson.build", "meson_options.txt")
 # Terra's OGC pin 4246b87f49d6116d5f863131dcc401fc52840644 plus Armada
 # 83ab7190 patches through 0047. Submodule contents are outside the fingerprint.
@@ -414,8 +418,9 @@ def private_gamescope(gamescope, evidence, opted_in):
                     child.wait()
 
 
-def smoke(gamescope, evidence_base):
+def smoke(gamescope, evidence_base, switches):
     require(os.getuid() != 0, "Run without sudo")
+    require(switches > 0, "Expected at least one switch")
     gamescope = gamescope.resolve(strict=True)
     require(gamescope.is_file() and os.access(gamescope, os.X_OK), f"Not executable: {gamescope}")
     require(shutil.which("ffmpeg"), "ffmpeg is required to decode Gamescope screenshots")
@@ -441,13 +446,14 @@ def smoke(gamescope, evidence_base):
         bar = Bar(surfaces, layer_shell)
         check_frame(wl, screenshot, evidence, "01-app", app_frame)
 
-        bar.destroy()
-        session.present(shell_id, shell, 0)
-        check_frame(wl, screenshot, evidence, "02-shell", WHITE * (WIDTH * HEIGHT))
-
-        session.present(app_id, app, STRIP)
-        Bar(surfaces, layer_shell)
-        check_frame(wl, screenshot, evidence, "03-resumed-app", app_frame)
+        for switch in range(switches):
+            suffix = f"-{switch + 1}" if switch else ""
+            bar.destroy()
+            session.present(shell_id, shell, 0)
+            check_frame(wl, screenshot, evidence, "02-shell" + suffix, WHITE * (WIDTH * HEIGHT))
+            session.present(app_id, app, STRIP)
+            bar = Bar(surfaces, layer_shell)
+            check_frame(wl, screenshot, evidence, "03-resumed-app" + suffix, app_frame)
 
         wl.send(session.manager, 3, app_id)  # close
         wl.until("app xdg_toplevel.close", lambda: app.close_count > 0)
@@ -465,19 +471,20 @@ def smoke(gamescope, evidence_base):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    check = commands.add_parser("patch-check", help="check both patches against the exact prepared Gamescope source")
+    check = commands.add_parser("patch-check", help="check the patches against the exact prepared Gamescope source")
     check.add_argument("--source", type=Path, required=True,
                        help="OGC 4246b87f Gamescope tree with Armada 83ab7190 patches through 0047")
     check.add_argument("--patch-dir", type=Path, required=True,
                        help="Armada checkout's packages/gamescope/patches directory")
     run = commands.add_parser("smoke", help="run the native Wayland protocol and pixel checks")
-    run.add_argument("--gamescope", type=Path, required=True, help="Gamescope executable built with both patches")
+    run.add_argument("--gamescope", type=Path, required=True, help="Patched Gamescope executable")
+    run.add_argument("--switches", type=int, default=1, help="How often to leave and resume the app")
     run.add_argument("--evidence-dir", type=Path, default=ROOT / "target/verify-evidence")
     args = parser.parse_args()
     if args.command == "patch-check":
         patch_check(args.source.resolve(strict=True), args.patch_dir.resolve(strict=True))
     else:
-        smoke(args.gamescope, args.evidence_dir)
+        smoke(args.gamescope, args.evidence_dir, args.switches)
 
 
 if __name__ == "__main__":
