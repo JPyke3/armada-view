@@ -145,7 +145,7 @@ def fan_editor(d):
     d.drag(757, 629, 769, 610)
     d.click(955, 992)
     d.shot("fan-draft")
-    d.click(440, 230)
+    d.click(1040, 858)
     d.click(106, 994)
     d.click(810, 515)
     if not same_graph(graph("fan-reverted"), original):
@@ -155,7 +155,7 @@ def fan_editor(d):
     if same_graph(edited, original):
         raise RuntimeError("Dragging a fan point did not change the graph")
     d.click(955, 992)
-    d.click(169, 247)
+    d.click(189, 858)
     d.click(106, 994)
     d.click(1178, 1015)
     d.expect(str(APP_ID))

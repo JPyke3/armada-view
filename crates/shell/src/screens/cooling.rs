@@ -167,6 +167,54 @@ impl Cooling {
         self.saved != self.draft
     }
 
+    fn review(&self) -> Vec<[String; 3]> {
+        let mut edits = Vec::new();
+        for (id, curve) in &self.draft {
+            let label = curve.label.clone();
+            let Some(saved) = self.saved.get(id) else {
+                edits.push([label, String::new(), "New curve".into()]);
+                continue;
+            };
+            if saved == curve {
+                continue;
+            }
+            edits.push([label, "Saved".into(), "Draft".into()]);
+            let point = |value: Option<&(i16, u8)>| match value {
+                Some(&(temp, pwm)) => format!("{temp} °C at {}%\n{pwm} PWM", pwm_percent(pwm)),
+                None => "No point".into(),
+            };
+            for i in 0..saved.points.len().max(curve.points.len()) {
+                let (a, b) = (saved.points.get(i), curve.points.get(i));
+                if a != b {
+                    edits.push([format!("Point {}", i + 1), point(a), point(b)]);
+                }
+            }
+            let (a, b) = (&saved.response, &curve.response);
+            for (name, old, new) in [
+                ("Minimum speed", a.min_pwm, b.min_pwm),
+                ("Ramp up", a.ramp_up, b.ramp_up),
+                ("Ramp down", a.ramp_down, b.ramp_down),
+            ] {
+                if old != new {
+                    edits.push([name.into(), format!("{old} PWM"), format!("{new} PWM")]);
+                }
+            }
+            if a.smoothing != b.smoothing {
+                edits.push([
+                    "Smoothing".into(),
+                    format!("{:.0}%", a.smoothing * 100.0),
+                    format!("{:.0}%", b.smoothing * 100.0),
+                ]);
+            }
+        }
+        for (id, curve) in &self.saved {
+            if !self.draft.contains_key(id) {
+                edits.push([curve.label.clone(), String::new(), "Delete curve".into()]);
+            }
+        }
+        edits
+    }
+
     pub(super) fn revert(&mut self) {
         self.draft = self.saved.clone();
         self.stop_original.clear();
@@ -651,7 +699,7 @@ pub(super) fn footer(settings: &SettingsUi) -> Option<ui::Ui<'_>> {
             ),
             ui::action(
                 "Review draft",
-                ready.then_some(Action::Show(Modal::FanReview))
+                (ready && state.dirty()).then_some(Action::Show(Modal::FanReview))
             ),
         ]
         .spacing(18)
@@ -863,22 +911,31 @@ pub(super) fn modal<'a>(settings: &'a SettingsUi, modal: &'a Modal) -> ui::Ui<'a
         Modal::FanReview => ui::modal(
             "Review draft",
             column![
-                ui::muted(if state.dirty() {
-                    "Save curve points and response settings together. Revert discards all edits."
-                } else {
-                    "The draft matches the saved cooling settings."
-                }),
+                ui::list(
+                    column(state.review().into_iter().map(|[name, saved, draft]| {
+                        column![
+                            row![
+                                ui::label(name).width(Fill),
+                                ui::muted(saved).width(Fill),
+                                ui::label(draft).size(28).width(Fill)
+                            ]
+                            .spacing(16),
+                            ui::divider()
+                        ]
+                        .spacing(18)
+                        .into()
+                    }))
+                    .spacing(18)
+                ),
                 row![
-                    ui::action(
+                    ui::push(
                         "Save changes",
-                        (ready && state.dirty()).then_some(Action::FanSave)
+                        ready.then_some(ui::msg(Action::FanSave)),
+                        true
                     ),
-                    ui::action(
-                        "Revert draft",
-                        (ready && state.dirty()).then_some(Action::FanRevert)
-                    )
+                    Space::with_width(Fill),
+                    ui::action("Revert draft", ready.then_some(Action::FanRevert))
                 ]
-                .spacing(14)
             ]
             .spacing(20)
             .into(),
@@ -957,6 +1014,15 @@ mod tests {
         state.delete();
 
         assert_eq!(
+            state.review(),
+            [
+                ["Quiet", "Saved", "Draft"],
+                ["Ramp up", "36 PWM", "12 PWM"],
+                ["Quiet copy", "", "New curve"],
+                ["Custom", "", "Delete curve"]
+            ]
+        );
+        assert_eq!(
             state.changes().args(),
             vec![
                 json!({
@@ -968,6 +1034,7 @@ mod tests {
         );
         state.revert();
         assert!(!state.dirty());
+        assert!(state.review().is_empty());
         assert_eq!(state.changes().args(), vec![json!({}), json!([])]);
     }
 
@@ -976,6 +1043,10 @@ mod tests {
         let mut state = state();
         state.move_point(1, 45, 105);
         assert_eq!(state.exact, ["40", "105"]);
+        assert_eq!(
+            state.review()[1],
+            ["Point 2", "40 °C at 39%\n100 PWM", "40 °C at 41%\n105 PWM"]
+        );
         state.point = 2;
         state.exact = ["40".into(), "80".into()];
         state.set_exact().unwrap();
