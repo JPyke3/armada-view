@@ -458,7 +458,7 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     expect_title(display, "Armada View - 620 no art")?;
     write_atomic(&focus, r#"{"appid":730,"name":"Counter-Strike 2"}"#)?;
     let title = expect_title(display, "Armada View - 730 no art")?;
-    wait_for_missing(stamp, evidence, &title)?;
+    while_focused(&focus, || wait_for_missing(stamp, evidence, &title))?;
     let hero = stamp
         .runtime_dir
         .join("steam/appcache/librarycache/570/library_hero.png");
@@ -467,7 +467,9 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
         write_atomic(&focus, &format!(r#"{{"appid":{id}}}"#))?;
     }
     let title = expect_title(display, "Armada View - 570")?;
-    wait_for_hero(stamp, evidence, "highlight", &title, false)?;
+    while_focused(&focus, || {
+        wait_for_hero(stamp, evidence, "highlight", &title, false)
+    })?;
     write_atomic(&registry, r#""RunningAppID" "440""#)?;
     expect_title(display, "Armada View - 440 no art")?;
     write_atomic(&focus, r#"{"appid":0}"#)?;
@@ -476,6 +478,21 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
     expect_title(display, "Armada View - 620 no art")?;
     println!("steam-focus ok (grid, running game, clear and stale fallback)");
     Ok(())
+}
+
+fn while_focused(path: &Path, verify: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let file = fs::File::open(path).map_err(|err| err.to_string())?;
+    thread::scope(|scope| {
+        let (_keep_alive, done) = std::sync::mpsc::channel::<()>();
+        scope.spawn(move || {
+            while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                done.recv_timeout(Duration::from_millis(750))
+            {
+                file.set_modified(std::time::SystemTime::now()).unwrap();
+            }
+        });
+        verify()
+    })
 }
 
 fn drive_artwork_selected(stamp: &Instance, evidence: &Path) -> Result<(), String> {
