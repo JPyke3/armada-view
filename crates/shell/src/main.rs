@@ -765,15 +765,13 @@ impl Shell {
     }
 
     fn apply_library(&mut self, frame: LibraryFrame) {
+        if self.artwork != frame.screen || self.running_game != frame.running {
+            self.control
+                .sync_game(&frame.screen, frame.running.is_some());
+        }
         if self.running_game != frame.running {
             self.performance
                 .set_game(frame.running.as_ref().map(|(id, _)| id.get()));
-            self.control.sync_game(
-                frame
-                    .running
-                    .as_ref()
-                    .map(|(id, name)| (id.to_string(), caption(id, name))),
-            );
             self.running_game = frame.running;
         }
         if self.artwork != frame.screen {

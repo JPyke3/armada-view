@@ -57,21 +57,40 @@ pub(super) fn installed_games() -> Value {
     )
 }
 
+pub(super) struct CurrentGame {
+    pub id: String,
+    pub name: String,
+    pub running: bool,
+}
+
+fn saved_tool<'a>(global: &'a Value, game: &'a Value) -> &'a str {
+    match game["steamCompatTool"].as_str() {
+        Some("__steam_default__") => "Steam default",
+        None | Some("" | "__armada_default__") => match global["windowsCompatTool"].as_str() {
+            Some("__steam_default__") => "Steam default",
+            None | Some("" | "__armada_default__") => "Armada default",
+            Some(tool) => tool,
+        },
+        Some(tool) => tool,
+    }
+}
+
 pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
+    if settings.config.is_null() {
+        return settings.unavailable();
+    }
     let mut targets = named(&[("", "Global defaults")]);
-    if let Some((id, name)) = &settings.running_game {
-        targets.push((json!(id), format!("{name} · Running")));
+    let current = settings.current_game.as_ref();
+    if let Some(game) = current {
+        let state = if game.running { "Running" } else { "Selected" };
+        targets.push((json!(game.id), format!("{} · {state}", game.name)));
     }
     if let Some(installed) = settings.games.as_ref().and_then(Value::as_array) {
         let mut additional = installed
             .iter()
             .filter_map(|game| {
                 let id = game["appid"].as_str()?;
-                if settings
-                    .running_game
-                    .as_ref()
-                    .is_some_and(|(running, _)| running == id)
-                {
+                if current.is_some_and(|game| game.id == id) {
                     return None;
                 }
                 Some((json!(id), game["name"].as_str()?.to_owned()))
@@ -80,51 +99,40 @@ pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
         additional.sort_by(|(_, a), (_, b)| a.to_lowercase().cmp(&b.to_lowercase()));
         targets.extend(additional);
     }
-    let running = settings
-        .running_game
-        .as_ref()
-        .map_or("", |(id, _)| id.as_str());
-    let selected = settings.game.as_deref().unwrap_or(running);
-    let target = targets
-        .iter()
-        .find(|(id, _)| *id == selected)
-        .map(|(_, label)| label.as_str())
-        .unwrap_or("Global defaults");
+    let selected = settings
+        .game
+        .as_deref()
+        .unwrap_or_else(|| current.map_or("", |game| &game.id));
+    let global = &settings.config["tweaks"]["global"];
+    let saved = &settings.config["tweaks"]["games"][selected];
+    let disabled = saved["enabled"] == false;
+    let game = if disabled { &Value::Null } else { saved };
+    let resolution = match game["steamResolution"].as_str() {
+        None | Some("" | "Default") => "Steam default",
+        Some(value) => value,
+    };
     let mut body = column![
-        ui::note(format!(
-            "{target} · Launch settings apply next time the game starts"
-        )),
         settings.choice(
             ui::Icon::Folder,
-            "Edit target",
+            "Profile",
             json!(selected),
             targets,
             ChoiceTarget::Game
         ),
+        ui::note(if disabled {
+            "This profile is off. Global defaults apply."
+        } else {
+            "Saved launch settings. Edit in Armada Control on the main screen."
+        }),
         ui::entry(
             ui::Icon::Layers,
             "Compatibility tool",
-            "Steam bridge unavailable",
+            saved_tool(global, game),
             None
         ),
-        ui::entry(
-            ui::Icon::Display,
-            "Game resolution",
-            "Steam bridge unavailable",
-            None
-        ),
+        ui::entry(ui::Icon::Display, "Game resolution", resolution, None),
     ]
     .spacing(9);
-    if settings.config.is_null() {
-        body = body
-            .push(ui::note(
-                "Armada Control is required to read saved launch settings.",
-            ))
-            .push(ui::action("Try again", Some(Action::Reload)));
-        return ui::list(body);
-    }
-    let global = &settings.config["tweaks"]["global"];
-    let game = &settings.config["tweaks"]["games"][selected];
     let setting = |key: &str| game.get(key).or_else(|| global.get(key));
     let displayed = |key| setting(key).and_then(Value::as_str).unwrap_or("Default");
     body = body
@@ -159,16 +167,24 @@ pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
             displayed("turnipDriver"),
             None,
         ));
-    let num_env = setting("env")
-        .and_then(Value::as_object)
-        .map_or(0, |entries| entries.len());
+    let inherited = global["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(key, value)| value.is_string() && game["env"].get(key).is_none());
+    let overrides = game["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| value.is_string());
+    let num_env = inherited.count() + overrides.count();
     body = body.push(ui::entry(
         ui::Icon::Terminal,
         "Environment variables",
         format!("{num_env} saved"),
         None,
     ));
-    if !selected.is_empty() && selected == running {
+    if settings.can_reapply() {
         body = body.push(ui::entry(
             ui::Icon::Reset,
             "Reapply saved performance settings",
@@ -176,9 +192,6 @@ pub(super) fn game(settings: &SettingsUi) -> ui::Ui<'_> {
             settings.enabled().then_some(Action::Reapply),
         ));
     }
-    body = body.push(ui::note(
-        "Use Armada Control on the main screen to change launch options or reset a profile.",
-    ));
     ui::list(body)
 }
 
@@ -508,6 +521,45 @@ pub(super) fn patch_power_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_highlight_can_select_a_profile_but_only_a_running_game_can_reapply_it() {
+        use armada_view_core::{AppId, ArtworkScreen};
+        let game = ArtworkScreen::MissingArt {
+            id: AppId::new(620).unwrap(),
+            name: None,
+        };
+        let mut settings = SettingsUi::default();
+        settings.sync_game(&game, false);
+        assert_eq!(settings.current_game.as_ref().unwrap().id, "620");
+        assert!(!settings.can_reapply());
+        settings.sync_game(&game, true);
+        assert!(settings.can_reapply());
+        settings.game = Some("440".into());
+        assert!(!settings.can_reapply());
+        settings.close();
+        assert!(settings.can_reapply());
+        settings.sync_game(&ArtworkScreen::NoGame, false);
+        assert!(!settings.can_reapply());
+    }
+
+    #[test]
+    fn compatibility_distinguishes_inheritance_from_steam_default() {
+        let global = json!({"windowsCompatTool": "Proton GE"});
+        assert_eq!(saved_tool(&global, &Value::Null), "Proton GE");
+        assert_eq!(
+            saved_tool(&global, &json!({"steamCompatTool": "__armada_default__"})),
+            "Proton GE"
+        );
+        assert_eq!(
+            saved_tool(&global, &json!({"steamCompatTool": "__steam_default__"})),
+            "Steam default"
+        );
+        assert_eq!(
+            saved_tool(&global, &json!({"steamCompatTool": "Proton 11"})),
+            "Proton 11"
+        );
+    }
 
     #[test]
     fn power_edit_returns_only_the_selected_profile() {

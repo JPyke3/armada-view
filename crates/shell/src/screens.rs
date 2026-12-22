@@ -13,7 +13,7 @@ use crate::{
     Message,
 };
 use armada_control_client::{Client, Error, Method};
-use armada_view_core::SecondaryState;
+use armada_view_core::{ArtworkScreen, SecondaryState};
 use iced::widget::{button, column, container, row, Space};
 use iced::{alignment::Vertical, border, Element, Fill, Size, Task};
 use serde_json::{json, Value};
@@ -272,7 +272,7 @@ pub struct SettingsUi {
     light_write_at: Option<Instant>,
     percent: Option<u16>,
     profile: String,
-    running_game: Option<(String, String)>,
+    current_game: Option<profiles::CurrentGame>,
     game: Option<String>,
     games: Option<Value>,
     calibration: Option<Value>,
@@ -297,18 +297,33 @@ impl SettingsUi {
         self.fullscreen().then(|| cooling::footer(self)).flatten()
     }
 
-    pub fn sync_game(&mut self, game: Option<(String, String)>) {
-        self.running_game = game;
+    pub fn sync_game(&mut self, game: &ArtworkScreen, running: bool) {
+        self.current_game = match game {
+            ArtworkScreen::NoGame => None,
+            ArtworkScreen::Shown { id, name } | ArtworkScreen::MissingArt { id, name } => {
+                Some(profiles::CurrentGame {
+                    id: id.to_string(),
+                    name: crate::caption(id, name),
+                    running,
+                })
+            }
+        };
+    }
+
+    fn can_reapply(&self) -> bool {
+        self.current_game.as_ref().is_some_and(|current| {
+            current.running && self.game.as_ref().is_none_or(|game| *game == current.id)
+        })
     }
 
     pub fn close(&mut self) {
         let generation = self.generation.wrapping_add(1);
         let session = self.session.wrapping_add(1);
-        let running_game = self.running_game.take();
+        let current_game = self.current_game.take();
         *self = Self {
             generation,
             session,
-            running_game,
+            current_game,
             ..Default::default()
         };
     }
@@ -857,11 +872,7 @@ impl SettingsUi {
                 self.modal = None;
             }
             Action::Reapply => {
-                if self
-                    .running_game
-                    .as_ref()
-                    .is_some_and(|(id, _)| self.game.as_ref().is_none_or(|game| game == id))
-                {
+                if self.can_reapply() {
                     return self.read(Job::Reapply, Method::ReapplyPerf);
                 }
             }
