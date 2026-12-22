@@ -86,12 +86,15 @@ def stop(process, sig=signal.SIGTERM):
 
 
 class Driver:
-    def __init__(self, display, output):
+    def __init__(self, display, output, shell):
         self.display = display
         self.output = output
+        self.shell = shell
         self.env = dict(os.environ, DISPLAY=display)
 
     def x(self, *args):
+        if self.shell.poll() is not None:
+            raise RuntimeError(f"Armada View exited with {self.shell.returncode}. See shell.log.")
         return sp.check_output(["xdotool", *map(str, args)], env=self.env, text=True).strip()
 
     def expect(self, title):
@@ -119,10 +122,48 @@ class Driver:
 
     def shot(self, name):
         self.x("mousemove", 680, 50)
-        time.sleep(.28)
-        sp.run(["import", "-window", "root", "-strip", str(self.output / f"{name}.png")], env=self.env, check=True)
+        time.sleep(.75)
+        window = self.x("search", "--onlyvisible", "--name", "^Armada View - ").splitlines()[0]
+        sp.run(["import", "-window", window, "-strip", str(self.output / f"{name}.png")], env=self.env, check=True)
+        self.x("getwindowname", window)
         print(name, flush=True)
-        time.sleep(.4)
+
+
+def fan_editor(d):
+    def graph(name):
+        d.shot(name)
+        return sp.check_output(["convert", str(d.output / f"{name}.png"), "-crop",
+                                "1050x570+100+236", "-depth", "8", "gray:-"])
+
+    d.click(810, 515)
+    original = graph("fan-curve")
+    d.drag(757, 629, 769, 610)
+    d.click(955, 992)
+    d.shot("fan-draft")
+    d.click(440, 230)
+    d.click(106, 994)
+    d.click(810, 515)
+    if graph("fan-reverted") != original:
+        raise RuntimeError("Reopening a reverted fan curve did not restore the original graph")
+    d.drag(757, 629, 769, 610)
+    edited = graph("fan-edited")
+    if edited == original:
+        raise RuntimeError("Dragging a fan point did not change the graph")
+    d.click(955, 992)
+    d.click(169, 247)
+    d.click(106, 994)
+    d.click(1178, 1015)
+    d.expect(str(APP_ID))
+    d.click(1178, 1015)
+    d.expect("Apps")
+    d.click(330, 998)
+    d.expect("Settings")
+    d.click(260, 530)
+    time.sleep(.5)
+    d.click(810, 515)
+    if graph("fan-saved") != edited:
+        raise RuntimeError("Reopening Settings did not restore the saved fan curve")
+    d.click(106, 994)
 
 
 def walkthrough(d, work, stack):
@@ -159,13 +200,7 @@ def walkthrough(d, work, stack):
         d.click(x, y)
         d.shot(name)
         if name == "cooling":
-            d.click(810, 515)
-            d.shot("fan-curve")
-            d.drag(757, 629, 769, 610)
-            d.click(955, 992)
-            d.shot("fan-draft")
-            d.click(169, 247)
-            d.click(106, 994)
+            fan_editor(d)
         if name == "input-and-lights":
             d.click(825, 771)
             d.shot("stick-lighting")
@@ -173,6 +208,10 @@ def walkthrough(d, work, stack):
             d.shot("stick-lighting-edited")
             d.click(106, 994)
         if name == "displays":
+            d.click(1110, 694)
+            d.shot("brightness-synced")
+            d.click(1110, 589)
+            time.sleep(.5)
             d.click(650, 255)
             d.shot("brightness-editor")
             d.drag(790, 320, 580, 320)
@@ -189,6 +228,7 @@ def walkthrough(d, work, stack):
             d.click(106, 994)
     d.click(223, 476)
     d.expect(f"{APP_ID} \\(ambient\\)")
+    time.sleep(1.6)
     d.shot("ambient")
     d.click(1178, 1015)
     d.expect(str(APP_ID))
@@ -201,6 +241,11 @@ def walkthrough(d, work, stack):
             raise RuntimeError(f"No {method} request reached the control fixture")
     if writes.count("\nset_bottom_screen_brightness ") < 2:
         raise RuntimeError("The brightness fixture did not receive repeated edits")
+    if writes.count("\nsave_fan_curves ") != 1:
+        raise RuntimeError("Expected one fan save across discard and save")
+    for state in ("true", "false"):
+        if f"set_bottom_screen_brightness_sync [{state}]" not in writes:
+            raise RuntimeError(f"Missing brightness sync change to {state}")
 
 
 def navigation_motion(d):
@@ -297,7 +342,7 @@ def capture(args):
         shell_log = stack.enter_context((output / "shell.log").open("wb"))
         shell = sp.Popen([str(args.binary.resolve())], env=env, stdout=shell_log, stderr=sp.STDOUT)
         stack.callback(stop, shell)
-        driver = Driver(display, output)
+        driver = Driver(display, output, shell)
         driver.expect(str(APP_ID))
         if args.animations:
             time.sleep(.4)
