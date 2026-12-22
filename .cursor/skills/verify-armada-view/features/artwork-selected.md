@@ -1,12 +1,12 @@
 # Selected game artwork
 
-The Game screen shows the hero and cached logo for the running game or the Steam library selection. The game name appears when the logo is absent. The window title contains the app ID.
+The Game screen shows the hero and cached logo for the running game or the Steam library selection. Without a logo, it shows the game name or, if the name is unknown, the Steam app ID.
 
 ## Sub-features
 
 - `artwork-hero` fills the panel with the library hero.
-- `artwork-logo` shows the logo over the bottom scrim and uses the game name when the logo is absent.
-- `artwork-title` sets the window title to `Armada View - 570`.
+- `artwork-logo` shows the logo or text caption over the bottom scrim.
+- `artwork-title` sets the window title to `Armada View - <appid>`.
 
 ## How to get to it (user POV)
 
@@ -23,7 +23,7 @@ Preconditions:
 
 - **Open the presenting panel with no game.** Launch the artwork-selected fixture. Run `cargo xtask launch --fixture artwork-selected` and `cargo xtask doctor`. The title is `Armada View - No game`.
 - **Select Dota 2.** Run `cargo xtask drive artwork-selected`. The drive writes the selection and the hero. The title becomes `Armada View - 570`. The drive then adds a fixture logo to the cache.
-- **Proof.** Read the captures in `target/verify-evidence/artwork-selected/`. `selected-without-logo.png` shows the hero and `Dota 2`. `selected.png` shows the hero and the fixture logo. Both title files read `Armada View - 570`.
+- **Proof.** In `target/verify-evidence/artwork-selected/`, check that `selected-without-logo.png` shows the hero and `Dota 2`. In `selected.png`, the fixture logo replaces the name. Both frames should say `NOW PLAYING`. The drive reuses `Armada View - 570` for both title files, so only the images show the change.
 
 ## Gotchas
 

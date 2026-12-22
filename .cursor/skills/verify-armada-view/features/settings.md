@@ -4,7 +4,7 @@ Settings groups bottom-screen controls into Game profiles, Power profiles, Cooli
 
 ## Sub-features
 
-- `settings-navigation` opens each group and returns to the overview.
+- `settings-navigation` opens each group and uses **Back** to return one level.
 - `settings-ambient` saves the idle timeout and previews Ambient mode.
 - `settings-device-controls` edits fan curves, stick lighting, and bottom-screen brightness.
 
@@ -12,7 +12,8 @@ Settings groups bottom-screen controls into Game profiles, Power profiles, Cooli
 
 - Tap **Open controls**, then **Settings** in the footer. Tap a group to open it.
 - Open **Displays**, then **Ambient mode**, to change the timeout or select **Preview ambient wake**.
-- Open **Cooling** for the fan editor, **Input & lights** for stick lighting, or **Displays** for bottom-screen brightness.
+- Open **Cooling** and choose **Edit fan curve** for the full-screen editor.
+- Open **Input & lights** for **Stick lighting** on devices with RGB support. **Displays** offers **Bottom display brightness** when the lower panel is active and supports brightness changes.
 
 ## Driving it with cargo xtask
 
@@ -20,8 +21,8 @@ Preconditions:
 
 - Start with no stamped instance and a WGPU adapter. For the expanded walkthrough, check the recorder prerequisites in [Helpers](../SKILL.md#helpers).
 
-- **Save an Ambient timeout and wake the screen.** Run `cargo xtask verify --feature settings`. It opens Apps, Settings, Displays, and Ambient mode. It selects a 15-second timeout, checks that it was saved, and waits for Ambient mode on the Game screen. A click on the controls corner wakes the screen without opening Apps. Inspect the `game`, `apps`, `settings`, `displays`, and `ambient-controls` title and PNG pairs under `target/verify-evidence/settings/`.
-- **Open each group and edit device controls.** Run `python3 scripts/capture-redesign.py`. Inspect the group, fan, lighting, and brightness frames under `target/redesign-evidence/`. Check `control-fixture.log` for fan, lighting, and brightness writes. The video also records the Ambient preview and wake.
+- **Save an Ambient timeout and wake the screen.** Run `cargo xtask verify --feature settings`. Inspect the `game`, `apps`, `settings`, `displays`, and `ambient-controls` pairs under `target/verify-evidence/settings/`. The last three share the Settings title. The final PNG precedes the timeout edit. Require the `settings ok` message, which follows the 15-second save check, idle timeout, and wake without opening Apps.
+- **Open each group and edit device controls.** Run `python3 scripts/capture-redesign.py`. Under `target/redesign-evidence/`, compare `fan-curve.png` with `fan-draft.png`, then inspect `stick-lighting-edited.png` and both `brightness-edited*.png` frames. Check `control-fixture.log` for `save_fan_curves`, `set_rgb`, and at least two `set_bottom_screen_brightness` writes. The walkthrough leaves Displays through Ambient preview and wakes on Game.
 
 ## Gotchas
 
