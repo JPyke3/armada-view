@@ -25,6 +25,6 @@ Preconditions:
 
 ## Gotchas
 
-- The fixture writes `armada-view-feed`. The native service uses `ARMADA_VIEW_POWER_DIR=/run/armada` and the lower panel's DRM and backlight state. Check `suspend.active` or `fake-suspend.active` during sleep and `last-suspend` after wake. A frozen session may see only the last marker.
+- The fixture writes `armada-view-feed`. On a device, check `/run/armada/view/suspend.active` during either sleep mode and `/run/armada/view/last-suspend` after wake. A frozen session may see only the last marker. View also reads the lower panel's DRM and backlight state.
 - `Suspended` wins over `Bottom screen off`. A feed that sets both `system=suspended` and `output=off` still titles the window `Suspended`.
 - In this fixture, resume must return to `Armada View - No game`. A title that still contains `Suspended` after the drive is a failure.

@@ -1,6 +1,6 @@
 # Live Armada Control and Steam selection
 
-The [R1 image](https://github.com/JPyke3/armada/tree/1c1887f5c29261568933acf35d4760f751d6d334/decky/armada-control) bundles both halves of the Armada Control Decky plugin. The image enables the companion with `ARMADA_VIEW_CONTROL=1` in a `plugin_loader.service` drop-in. Build the plugin and native shell together when testing an image.
+The [R1 image](https://github.com/JPyke3/armada/tree/9912d18de645357d17bf870fcbfb410cef1b0328/decky/armada-control) bundles both halves of the Armada Control Decky plugin. The image enables the companion with `ARMADA_VIEW_CONTROL=1` in a `plugin_loader.service` drop-in. Build the plugin and native shell together when testing an image.
 
 In an unlocked Game Mode session, View connects to `/run/armada/view/control.sock`. The owner is root, the group is the primary group of the session account, and the mode is `0660`. The plugin uses `ARMADA_SESSION_USER` or `armada` if unset. A conflicting `DECKY_USER` prevents startup. The [companion protocol](PROTOCOL.md) covers the methods and authorization checks.
 

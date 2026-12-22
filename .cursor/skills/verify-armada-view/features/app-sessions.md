@@ -34,5 +34,5 @@ Preconditions:
 - Xvfb has no `armada_session_manager_v1`. The Apps recorder stops at `COULD NOT OPEN ON BOTTOM SCREEN` and never shows the dock.
 - If the smoke reports `Expected the opt-in session manager at v1`, the supplied Gamescope did not expose the required protocol. Check the patched build before testing the shell.
 - The patch check needs Armada's Gamescope tree. A missing tree is not a failure of this shell.
-- The strip's Home and Overview buttons take touch. Mouse input is not routed to the strip.
+- Test Home and Overview with touch and with a pointer. A drag that starts inside the app and ends on the strip should leave the app open.
 - Close sends a normal window close. Answer a save dialog in the app. The dock entry remains until the window unmaps.

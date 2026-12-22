@@ -4,7 +4,7 @@ Armada View uses an opt-in Wayland protocol on Armada's bottom Gamescope. The co
 
 ## Build into Armada
 
-[The R1 image](https://github.com/JPyke3/armada/tree/253af29f5dbf7c2885bea8a1b88cb22a4589c77f/packages/gamescope) adds session control in patch 0048, reserves a touch strip in 0049, keeps its first frame when switching apps in 0050, and refreshes reused shared memory in 0051. Only `armada-bottom-gamescope.service` opts into app sessions through `50-armada-view-sessions.conf`.
+[The R1 image](https://github.com/JPyke3/armada/tree/9912d18de645357d17bf870fcbfb410cef1b0328/packages/gamescope) adds session control in patch 0048, reserves a touch strip in 0049, keeps its first frame when switching apps in 0050, and refreshes reused shared memory in 0051. Only `armada-bottom-gamescope.service` opts into app sessions through `50-armada-view-sessions.conf`.
 
 On the primary display, patch 0052 reports the active frame limit to [MangoApp](../mangohud/README.md). This includes limits set through Steam's Wayland connection.
 

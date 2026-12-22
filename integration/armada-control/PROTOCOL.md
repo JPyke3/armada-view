@@ -35,7 +35,7 @@ The Rust client returns the `result` value on success. It never retries a write.
 
 ## Allowlist
 
-Argument order and result types come from the pinned [Decky bindings](https://github.com/JPyke3/armada/blob/b1dafc4c9f279fa0757914ba33e4ab0f84e653dd/decky/armada-control/src/backend.ts) and [Decky types](https://github.com/JPyke3/armada/blob/b1dafc4c9f279fa0757914ba33e4ab0f84e653dd/decky/armada-control/src/types.ts). Device support still depends on upstream capability checks.
+Argument order and result types come from the pinned [Decky bindings](https://github.com/JPyke3/armada/blob/9912d18de645357d17bf870fcbfb410cef1b0328/decky/armada-control/src/backend.ts) and [Decky types](https://github.com/JPyke3/armada/blob/9912d18de645357d17bf870fcbfb410cef1b0328/decky/armada-control/src/types.ts). Device support still depends on upstream capability checks.
 
 | Area | Methods |
 | --- | --- |

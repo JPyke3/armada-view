@@ -1,6 +1,6 @@
 # Game frame timing
 
-The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/9fcfbb9f49bf403c3d0a3dad4d574b8e80a75288/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
+The [R1 MangoApp package](https://github.com/JPyke3/armada/tree/9912d18de645357d17bf870fcbfb410cef1b0328/packages/mangohud) includes patch 0012. The Steam session sets `ARMADA_VIEW_FRAME_EXPORT=1` on dual-screen devices. MangoApp remains the sole reader of Gamescope's queue, including when the overlay is hidden.
 
 MangoApp atomically replaces `$XDG_RUNTIME_DIR/armada-view-frames/<appid>/gamescope.csv` at most twice per second during play. Each row contains a measured app frame time in milliseconds and cumulative elapsed nanoseconds. The file contains up to 12 seconds or 3,000 frames. A change of app or a gap longer than three seconds starts a new history. The interval spanning that gap is discarded.
 
@@ -16,4 +16,4 @@ The Flatpak needs read access to `xdg-run/armada-view-frames`. Periodic MangoHud
 
 Leave Steam's overlay hidden. In a game that can sustain 60 FPS, open **Performance** on the lower display. Set the cap to 30, then 60, then turn it off. The target should change from 33.3 ms to 16.7 ms and then disappear. The measured FPS should remain visible.
 
-Suspend and wake while the graph is open. Check that the chart starts fresh and the 1% low returns after 100 new frames. A short hitch during play should stay visible.
+Suspend and wake while the graph is open. Check that the chart starts fresh and the 1% low returns after 100 new frames. Switch games and check that the first interval excludes time spent in the previous game. A short hitch during play should stay visible.
