@@ -51,9 +51,9 @@ cargo xtask host-check
 cargo xtask launch --fixture <waiting|presenting|absent|dark|suspended|artwork-selected|artwork-missing|ambient-mode>
 cargo xtask launch --hardware
 cargo xtask doctor
-cargo xtask drive <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode|settings>
+cargo xtask drive <shell-phase|shell-power|steam-focus|artwork-selected|artwork-missing|ambient-mode|settings>
 cargo xtask cleanup
-cargo xtask verify --feature <shell-phase|shell-power|artwork-selected|artwork-missing|ambient-mode|settings>
+cargo xtask verify --feature <shell-phase|shell-power|steam-focus|artwork-selected|artwork-missing|ambient-mode|settings>
 cargo xtask verify --all
 cargo xtask performance-preview
 cargo xtask proof"
@@ -178,6 +178,7 @@ fn verify_all() -> Result<(), String> {
     for feature in [
         "shell-phase",
         "shell-power",
+        "steam-focus",
         "artwork-selected",
         "artwork-missing",
         "ambient-mode",
@@ -272,6 +273,10 @@ fn launch_with_backend(fixture: &str, backend: &str) -> Result<(), String> {
         .env("ARMADA_VIEW_RUNTIME_DIR", &runtime)
         .env("ARMADA_VIEW_DEVICE_ENV", runtime.join("device-env"))
         .env("ARMADA_VIEW_STEAM_ROOT", &steam_root)
+        .env("ARMADA_VIEW_STEAM_FOCUS", runtime.join("view-focus"))
+        .env("ARMADA_VIEW_STEAM_TARGETS", runtime.join("targets"))
+        .env_remove("ARMADA_VIEW_STEAM_REGISTRY")
+        .env_remove("ARMADA_VIEW_STEAM_PROC")
         .env("WINIT_UNIX_BACKEND", "x11")
         .env("ICED_BACKEND", backend)
         .env_remove("WAYLAND_DISPLAY")
@@ -385,6 +390,7 @@ fn drive(feature: &str) -> Result<(), String> {
     match feature {
         "shell-phase" => drive_phase(&stamp, &evidence),
         "shell-power" => drive_power(&stamp, &evidence),
+        "steam-focus" => drive_steam_focus(&stamp, &evidence),
         "artwork-selected" => drive_artwork_selected(&stamp, &evidence),
         "artwork-missing" => drive_artwork_missing(&stamp, &evidence),
         "ambient-mode" => ambient::drive(&stamp, &evidence),
@@ -437,6 +443,38 @@ fn drive_power(stamp: &Instance, evidence: &Path) -> Result<(), String> {
         Some(&evidence.join("suspended.png")),
     )?;
     println!("shell-power ok");
+    Ok(())
+}
+
+fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
+    let focus = stamp.runtime_dir.join("view-focus");
+    let registry = stamp.runtime_dir.join("steam/registry.vdf");
+    let route = stamp.runtime_dir.join("targets");
+    let display = &stamp.display;
+    write_atomic(
+        &route,
+        r#"[{"title":"SharedJSContext","url":"https://steamloopback.host/routes/library/app/620"}]"#,
+    )?;
+    expect_title(display, "Armada View - 620 no art")?;
+    write_atomic(&focus, r#"{"appid":730,"name":"Counter-Strike 2"}"#)?;
+    let title = expect_title(display, "Armada View - 730 no art")?;
+    wait_for_missing(stamp, evidence, &title)?;
+    let hero = stamp
+        .runtime_dir
+        .join("steam/appcache/librarycache/570/library_hero.png");
+    write_bytes(&hero, HERO_PNG)?;
+    for id in 541..=570 {
+        write_atomic(&focus, &format!(r#"{{"appid":{id}}}"#))?;
+    }
+    let title = expect_title(display, "Armada View - 570")?;
+    wait_for_hero(stamp, evidence, "highlight", &title, false)?;
+    write_atomic(&registry, r#""RunningAppID" "440""#)?;
+    expect_title(display, "Armada View - 440 no art")?;
+    write_atomic(&focus, r#"{"appid":0}"#)?;
+    write_atomic(&registry, r#""RunningAppID" "0""#)?;
+    expect_title(display, "Armada View - No game")?;
+    expect_title(display, "Armada View - 620 no art")?;
+    println!("steam-focus ok (grid, running game, clear and stale fallback)");
     Ok(())
 }
 
@@ -992,7 +1030,7 @@ fn write_fixture(runtime: &Path, fixture: &str) -> Result<(), String> {
 fn fixture_for(feature: &str) -> Result<&'static str, String> {
     Ok(match feature {
         "shell-phase" => "waiting",
-        "shell-power" => "presenting",
+        "shell-power" | "steam-focus" => "presenting",
         "artwork-selected" => "artwork-selected",
         "artwork-missing" => "artwork-missing",
         "ambient-mode" => "ambient-mode",

@@ -6,6 +6,7 @@ use std::fs::{self, Metadata};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadata)> {
@@ -34,6 +35,7 @@ pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadat
         })
 }
 
+#[derive(Debug)]
 pub struct Logo {
     pub size: Size,
     active: image::Handle,
@@ -100,18 +102,20 @@ fn monochrome(image: &mut RgbaImage, white: u32) {
     }
 }
 
-#[derive(Default)]
-pub struct LogoCache {
-    entry: Option<LogoEntry>,
+#[derive(Clone, Debug, Default)]
+pub struct ArtworkCache {
+    hero: Option<Arc<Asset<image::Handle>>>,
+    logo: Option<Arc<Asset<Logo>>>,
 }
 
-struct LogoEntry {
-    revision: LogoRevision,
-    logo: Option<Logo>,
+#[derive(Debug)]
+struct Asset<T> {
+    revision: Revision,
+    value: Option<T>,
 }
 
-#[derive(PartialEq, Eq)]
-struct LogoRevision {
+#[derive(Debug, PartialEq, Eq)]
+struct Revision {
     path: PathBuf,
     modified: Option<SystemTime>,
     len: u64,
@@ -119,26 +123,51 @@ struct LogoRevision {
     identity: (u64, u64, i64, i64),
 }
 
-impl LogoCache {
-    pub fn refresh(&mut self, file: Option<(PathBuf, Metadata)>) {
-        let revision = file.map(|(path, meta)| LogoRevision {
-            path,
-            modified: meta.modified().ok(),
-            len: meta.len(),
-            #[cfg(unix)]
-            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+impl ArtworkCache {
+    pub fn refresh(
+        &mut self,
+        hero: Option<(PathBuf, Metadata)>,
+        logo: Option<(PathBuf, Metadata)>,
+    ) {
+        refresh(&mut self.hero, hero, |path| {
+            let pixels = ::image::open(path).ok()?.into_rgba8();
+            Some(image::Handle::from_rgba(
+                pixels.width(),
+                pixels.height(),
+                pixels.into_raw(),
+            ))
         });
-        if self.entry.as_ref().map(|entry| &entry.revision) == revision.as_ref() {
-            return;
-        }
-        self.entry = revision.map(|revision| LogoEntry {
-            logo: Logo::load(&revision.path),
-            revision,
-        });
+        refresh(&mut self.logo, logo, Logo::load);
     }
 
-    pub fn get(&self) -> Option<&Logo> {
-        self.entry.as_ref()?.logo.as_ref()
+    pub fn hero(&self) -> Option<&image::Handle> {
+        self.hero.as_ref()?.value.as_ref()
+    }
+
+    pub fn logo(&self) -> Option<&Logo> {
+        self.logo.as_ref()?.value.as_ref()
+    }
+}
+
+fn refresh<T>(
+    entry: &mut Option<Arc<Asset<T>>>,
+    file: Option<(PathBuf, Metadata)>,
+    load: impl FnOnce(&Path) -> Option<T>,
+) {
+    let revision = file.map(|(path, meta)| Revision {
+        path,
+        modified: meta.modified().ok(),
+        len: meta.len(),
+        #[cfg(unix)]
+        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+    });
+    if entry.as_ref().map(|entry| &entry.revision) != revision.as_ref() {
+        *entry = revision.map(|revision| {
+            Arc::new(Asset {
+                value: load(&revision.path),
+                revision,
+            })
+        });
     }
 }
 

@@ -32,7 +32,7 @@ use iced::{
     Point, Radians, Size, Subscription, Task, Theme, Vector,
 };
 use idle::Idle;
-use logo::LogoCache;
+use logo::ArtworkCache;
 use motion::{AmbientFrame, Motion};
 use navigation::{Action, Footer, Frame, Navigation, Screen};
 use performance::Performance;
@@ -109,8 +109,8 @@ fn session_host() -> Result<
 struct Shell {
     host: Host,
     artwork: ArtworkScreen,
-    hero: Option<PathBuf>,
-    logo: LogoCache,
+    images: ArtworkCache,
+    focus: Option<Selection>,
     idle: Idle,
     settings: Settings,
     settings_path: Option<PathBuf>,
@@ -152,8 +152,7 @@ enum DeviceEnv {
 struct LibraryFrame {
     running: Option<(AppId, Option<GameName>)>,
     screen: ArtworkScreen,
-    hero: Option<PathBuf>,
-    logo: Option<(PathBuf, fs::Metadata)>,
+    images: ArtworkCache,
 }
 
 impl Shell {
@@ -174,8 +173,8 @@ impl Shell {
         let mut shell = Self {
             host: Host::Unknown,
             artwork: ArtworkScreen::NoGame,
-            hero: None,
-            logo: LogoCache::default(),
+            images: ArtworkCache::default(),
+            focus: None,
             idle: Idle::new(Instant::now()),
             settings,
             settings_path,
@@ -235,8 +234,19 @@ impl Shell {
                     library
                 };
             }
+            Message::Focus(focus) => {
+                state.focus = focus;
+                if state.running_game.is_none() {
+                    state.library_poll = None;
+                    return state.poll_library();
+                }
+            }
             Message::Library(result) => {
                 state.library_pending = false;
+                if visible(&state.host) != VisiblePhase::Presenting || state.library_poll.is_none()
+                {
+                    return state.poll_library();
+                }
                 match result {
                     Ok(frame) => state.apply_library(frame),
                     Err(error) => state.note_error(error),
@@ -489,10 +499,10 @@ impl Shell {
     fn game_view(&self, size: Size, ambient: Option<AmbientFrame>) -> Element<'_, Message> {
         let scale = navigation::scale(size);
         let padding = hero_padding(scale);
-        let hero = self.hero.as_deref();
+        let hero = self.images.hero();
         let frame = ambient.as_ref();
         let dim = frame.map_or(0.0, |frame| frame.dim);
-        let logo = self.logo.get();
+        let logo = self.images.logo();
         let initial_logo = logo.map(|logo| {
             if hero.is_some() {
                 ContentFit::ScaleDown.fit(logo.size, Size::new(500.0 * scale, 230.0 * scale))
@@ -545,7 +555,7 @@ impl Shell {
 
     fn game_art<'a>(
         &'a self,
-        hero: Option<&'a Path>,
+        hero: Option<&'a image::Handle>,
         logo: Option<Size>,
         scale: f32,
         tag_opacity: f32,
@@ -577,9 +587,9 @@ impl Shell {
             ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
-                if let Some(path) = hero {
+                if let Some(handle) = hero {
                     hero_art(
-                        path,
+                        handle,
                         label,
                         logo,
                         scale,
@@ -609,7 +619,15 @@ impl Shell {
         } else {
             iced::window::open_events().map(Message::WindowOpened)
         };
+        let focus = if state.paths.selection.is_none()
+            && visible(&state.host) == VisiblePhase::Presenting
+        {
+            Subscription::run(steam::focus_changes).map(Message::Focus)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
+            focus,
             animate,
             fullscreen,
             iced::time::every(Duration::from_millis(200)).map(|_| Message::Poll),
@@ -634,7 +652,7 @@ impl Shell {
 
     fn refresh(&mut self) {
         let previous = visible(&self.host);
-        let host = load_host(&self.paths);
+        let host = load_host(&mut self.paths);
         let mut errors = Vec::new();
         match host {
             Ok(host) => self.host = host,
@@ -642,7 +660,12 @@ impl Shell {
         }
         if let Some(path) = &self.paths.selection {
             let library = fixture_selection(path).and_then(|selected| {
-                load_library(&self.paths.steam_root, selected, Selection::None)
+                load_library(
+                    &self.paths.steam_root,
+                    selected,
+                    Selection::None,
+                    self.images.clone(),
+                )
             });
             match library {
                 Ok(frame) => self.apply_library(frame),
@@ -672,6 +695,8 @@ impl Shell {
                     .poll(now, previous, phase, self.settings.ambient_timeout());
             }
         } else if previous == VisiblePhase::Presenting {
+            self.focus = None;
+            self.library_poll = None;
             self.motion = Motion::default();
             self.apps.dismiss_dialog();
             self.control.close();
@@ -697,16 +722,18 @@ impl Shell {
         let proc = self.paths.steam_proc.clone();
         let registry = self.paths.steam_registry.clone();
         let targets = self.paths.steam_targets.clone();
+        let focus = self.focus.clone();
+        let images = self.images.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
                     let running = steam::running_app(&root, &registry, proc.as_deref())?;
                     let browsing = if running == Selection::None {
-                        steam::browsing_app(targets.as_deref())
+                        focus.unwrap_or_else(|| steam::browsing_app(targets.as_deref()))
                     } else {
                         Selection::None
                     };
-                    load_library(&root, running, browsing)
+                    load_library(&root, running, browsing, images)
                 })
                 .await
                 .map_err(|err| err.to_string())?
@@ -731,8 +758,7 @@ impl Shell {
             self.idle.interact(Instant::now());
         }
         self.artwork = frame.screen;
-        self.hero = frame.hero;
-        self.logo.refresh(frame.logo);
+        self.images = frame.images;
     }
 
     fn note_error(&mut self, err: String) {
@@ -747,6 +773,7 @@ impl Shell {
 enum Message {
     Animate,
     Poll,
+    Focus(Option<Selection>),
     Library(Result<LibraryFrame, String>),
     Activity { wake: bool },
     Navigate(Action),
@@ -807,14 +834,14 @@ fn hero_padding(scale: f32) -> Padding {
 }
 
 fn hero_art<'a>(
-    path: &'a Path,
+    handle: &'a image::Handle,
     label: String,
     logo: Option<Size>,
     scale: f32,
     playing: bool,
     tag_opacity: f32,
 ) -> Element<'a, Message> {
-    let picture = image::Image::new(image::Handle::from_path(path))
+    let picture = image::Image::new(handle.clone())
         .content_fit(ContentFit::Cover)
         .width(Fill)
         .height(Fill);
@@ -898,8 +925,11 @@ fn scrim_style(_theme: &Theme) -> container::Style {
     }
 }
 
-fn load_host(paths: &Paths) -> Result<Host, String> {
+fn load_host(paths: &mut Paths) -> Result<Host, String> {
     let device = read_device_env(&paths.device_env)?;
+    if matches!(paths.device_env, DeviceEnv::ArmadaCommand) {
+        paths.device_env = DeviceEnv::Snapshot(device.clone());
+    }
     let bottom = read_text(&paths.runtime.join(BOTTOM_ENV_FILE))?;
     let feed = read_text(&paths.runtime.join(FEED_FILE))?;
     observe(&device, bottom.as_deref(), feed.as_deref()).map_err(|err| format!("{err:?}"))
@@ -909,6 +939,7 @@ fn load_library(
     root: &Path,
     running: Selection,
     browsing: Selection,
+    mut images: ArtworkCache,
 ) -> Result<LibraryFrame, String> {
     let running = fill_name(root, running)?;
     let selection = if running == Selection::None {
@@ -924,8 +955,7 @@ fn load_library(
             app.join("library_hero.png"),
             cache.join(format!("{id}_library_hero.jpg")),
         ])?
-        .or_else(|| logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"]))
-        .map(|(path, _)| path);
+        .or_else(|| logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"]));
         let logo = library_asset([app.join("logo.png"), cache.join(format!("{id}_logo.png"))])
             .ok()
             .flatten()
@@ -934,7 +964,8 @@ fn load_library(
     } else {
         (None, None)
     };
-    let art = if hero.is_some() {
+    images.refresh(hero, logo);
+    let art = if images.hero().is_some() {
         ArtPresence::Present
     } else {
         ArtPresence::Absent
@@ -945,8 +976,7 @@ fn load_library(
             Selection::None => None,
         },
         screen: artwork_screen(selection, art),
-        hero,
-        logo,
+        images,
     })
 }
 

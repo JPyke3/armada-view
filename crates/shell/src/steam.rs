@@ -1,4 +1,4 @@
-use armada_view_core::{parse_running_app, AppId, Selection};
+use armada_view_core::{parse_running_app, AppId, GameName, Selection};
 use serde::Deserialize;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -120,6 +120,54 @@ fn tracked_pid(action: &str, prefix: &str, suffix: &str) -> Option<u32> {
     (pid != 0).then_some(pid)
 }
 
+pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Selection>> {
+    use iced::futures::SinkExt;
+
+    iced::stream::channel(1, |mut output| async move {
+        let path = std::env::var_os("ARMADA_VIEW_STEAM_FOCUS")
+            .unwrap_or_else(|| "/run/armada/view-focus".into());
+        let mut previous = None;
+        loop {
+            let focus = read_focus(Path::new(&path));
+            if focus != previous {
+                if output.send(focus.clone()).await.is_err() {
+                    return;
+                }
+                previous = focus;
+            }
+            let delay = if previous.is_some() { 40 } else { 200 };
+            tokio::time::sleep(Duration::from_millis(delay)).await;
+        }
+    })
+}
+
+fn read_focus(path: &Path) -> Option<Selection> {
+    let file = fs::File::open(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    let age = metadata.modified().ok()?.elapsed().ok()?;
+    if !metadata.is_file() || metadata.len() > 8192 || age >= Duration::from_secs(2) {
+        return None;
+    }
+    parse_focus(&io::read_to_string(file).ok()?)
+}
+
+fn parse_focus(data: &str) -> Option<Selection> {
+    #[derive(Deserialize)]
+    struct Focus {
+        appid: u32,
+        #[serde(default)]
+        name: String,
+    }
+    let Focus { appid, name } = serde_json::from_str(data).ok()?;
+    Some(match AppId::new(appid) {
+        Ok(id) => Selection::App {
+            id,
+            name: GameName::new(name.trim()).ok(),
+        },
+        Err(_) => Selection::None,
+    })
+}
+
 pub fn browsing_app(targets: Option<&Path>) -> Selection {
     selection(match targets {
         Some(path) => fs::read(path)
@@ -236,6 +284,31 @@ mod tests {
     const LAUNCH: &str = "[2026-11-29 10:54:58] AppID 1145350 adding PID 14335 as a tracked process \"steam-launch-wrapper\"\r\n\
         [2026-11-29 10:55:04] AppID 1145350 adding PID 14649 as a tracked process\r\n\
         [2026-11-29 10:55:16] AppID 1145350 no longer tracking PID 14649, exit code -1\r\n";
+
+    #[test]
+    fn highlight_distinguishes_a_filter_from_an_unavailable_observer() {
+        assert_eq!(parse_focus(r#"{"appid":0}"#), Some(Selection::None));
+        assert_eq!(
+            parse_focus(r#"{"appid":4294967295,"name":" Game "}"#),
+            Some(Selection::App {
+                id: AppId::new(u32::MAX).unwrap(),
+                name: GameName::new("Game").ok()
+            })
+        );
+        assert_eq!(
+            parse_focus(r#"{"appid":7}"#),
+            Some(selection(AppId::new(7).ok()))
+        );
+        for value in [
+            "",
+            "null",
+            "{}",
+            r#"{"appid":-1}"#,
+            r#"{"appid":4294967296}"#,
+        ] {
+            assert_eq!(parse_focus(value), None);
+        }
+    }
 
     #[test]
     fn hades_is_running_until_steam_removes_it() {
