@@ -38,6 +38,7 @@ pub(super) struct Frame {
 }
 
 pub(super) enum Event {
+    Disconnected,
     Frame(Frame),
     LaunchStatus(String, Result<(), Failure>),
 }
@@ -169,12 +170,14 @@ impl Worker {
                 Ok(Request::Presenting(presenting)) => {
                     self.presenting = presenting;
                     if presenting {
-                        Ok(())
+                        self.refresh().and_then(|()| self.show(self.mode))
                     } else {
                         self.closing.clear();
-                        self.show(Mode::Home)
+                        self.bar.set_visible(false);
+                        self.shell.map_or(Ok(()), |shell| self.wm.present(shell, 0))
                     }
                 }
+                Err(RecvTimeoutError::Timeout) if !self.presenting => continue,
                 Err(RecvTimeoutError::Timeout) => {
                     let result = self.refresh();
                     self.reap();
@@ -196,8 +199,13 @@ impl Worker {
                     if let Some(starting) = self.starting.take() {
                         self.report(starting.desktop_id, Err(Failure::Launcher));
                     }
-                    let _ = self.events.send(Event::Frame(Frame::default()));
-                    return;
+                    match Connection::connect(self.wm.wayland()) {
+                        Ok(wm) => self.wm = wm,
+                        Err(_) => {
+                            let _ = self.events.send(Event::Disconnected);
+                            return;
+                        }
+                    }
                 }
             }
         }

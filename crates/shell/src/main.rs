@@ -7,6 +7,7 @@ mod logo;
 mod motion;
 mod navigation;
 mod performance;
+mod power;
 mod screens;
 mod scroll;
 mod session;
@@ -108,6 +109,7 @@ fn session_host() -> Result<
 
 struct Shell {
     host: Host,
+    power: Option<power::Monitor>,
     artwork: ArtworkScreen,
     images: ArtworkCache,
     focus: Option<Selection>,
@@ -172,6 +174,7 @@ impl Shell {
         };
         let mut shell = Self {
             host: Host::Unknown,
+            power: None,
             artwork: ArtworkScreen::NoGame,
             images: ArtworkCache::default(),
             focus: None,
@@ -226,12 +229,14 @@ impl Shell {
         match message {
             Message::Poll => {
                 state.refresh();
-                state.sync_sessions();
+                let sessions = state.sync_sessions();
                 let library = state.poll_library();
-                return if state.navigation.screen() == Screen::Settings {
-                    Task::batch([library, state.control.poll()])
+                return if visible(&state.host) == VisiblePhase::Presenting
+                    && state.navigation.screen() == Screen::Settings
+                {
+                    Task::batch([sessions, library, state.control.poll()])
                 } else {
-                    library
+                    Task::batch([sessions, library])
                 };
             }
             Message::Focus(focus) => {
@@ -302,10 +307,13 @@ impl Shell {
         Task::none()
     }
 
-    fn sync_sessions(&mut self) {
-        let Ok(sessions) = &self.sessions else { return };
+    fn sync_sessions(&mut self) -> Task<Message> {
+        let Ok(sessions) = &self.sessions else {
+            return Task::none();
+        };
         for event in sessions.events() {
             match event {
+                session::Event::Disconnected => return iced::exit(),
                 session::Event::Frame(frame) => {
                     if frame.mode != self.session_frame.mode {
                         self.idle.interact(Instant::now());
@@ -325,6 +333,7 @@ impl Shell {
                 }
             }
         }
+        Task::none()
     }
 
     fn navigate(&mut self, action: Action) {
@@ -677,11 +686,22 @@ impl Shell {
         } else {
             self.note_error(errors.join("; "));
         }
+        if self.power.is_none() {
+            self.power = power::Monitor::from_env(&self.host);
+        }
+        let resumed = self
+            .power
+            .as_mut()
+            .is_some_and(|power| power.poll(&mut self.host));
         let phase = visible(&self.host);
         let now = Instant::now();
+        if resumed {
+            self.idle.interact(now);
+            self.library_poll = None;
+        }
         let showing_performance =
             phase == VisiblePhase::Presenting && self.navigation.screen() == Screen::Performance;
-        if phase != previous {
+        if phase != previous || resumed {
             if let Ok(sessions) = &self.sessions {
                 sessions.presenting(phase == VisiblePhase::Presenting);
             }
@@ -699,8 +719,10 @@ impl Shell {
             self.library_poll = None;
             self.motion = Motion::default();
             self.apps.dismiss_dialog();
-            self.control.close();
-            self.navigation.update(Action::Close);
+            if !matches!(phase, VisiblePhase::Suspended | VisiblePhase::OutputDark) {
+                self.control.close();
+                self.navigation.update(Action::Close);
+            }
         }
         self.performance.poll(now, showing_performance);
     }

@@ -324,9 +324,12 @@ pub(crate) struct LaunchSocket(PathBuf);
 impl LaunchSocket {
     fn pin(target: &BottomDisplay) -> Option<Self> {
         let number = LAUNCH_NUMBER.fetch_add(1, Ordering::Relaxed);
-        let path = target
-            .runtime
-            .join(format!("armada-view-{}-{number}", process::id()));
+        let dir = target.runtime.join("armada-view-sockets");
+        fs::create_dir_all(&dir).ok()?;
+        if !dir.symlink_metadata().ok()?.is_dir() {
+            return None;
+        }
+        let path = dir.join(format!("{}-{number}", process::id()));
         // Linux resolves filesystem Unix sockets by inode, so a new listener at the old path cannot inherit this name.
         fs::hard_link(&target.path, &path).ok()?;
         let socket = Self(path);

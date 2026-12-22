@@ -55,6 +55,9 @@ pub fn parse_device_env(text: &str) -> Result<DeviceProfile, ParseError> {
         (None, None) => None,
         (Some(connector), Some(touchscreen)) => Some(SecondaryPanel {
             connector: ConnectorName::new(&connector)?,
+            backlight: blank_as_none(map.get("ARMADA_SECONDARY_BACKLIGHT"))
+                .filter(|name| !name.contains('/') && !matches!(*name, "." | ".."))
+                .map(str::to_owned),
             touchscreen: TouchscreenName::new(&touchscreen)?,
             orientation,
             force_linear,

@@ -423,6 +423,7 @@ fn profile(panel: Panel) -> DeviceProfile {
         name: DeviceName::new(name).unwrap(),
         secondary: Some(SecondaryPanel {
             connector: armada_view_core::ConnectorName::new(connector).unwrap(),
+            backlight: None,
             touchscreen: TouchscreenName::new("bottom_touchscreen").unwrap(),
             orientation,
             force_linear,

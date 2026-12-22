@@ -17,6 +17,7 @@ pub struct DeviceProfile {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SecondaryPanel {
     pub connector: ConnectorName,
+    pub backlight: Option<String>,
     pub touchscreen: TouchscreenName,
     pub orientation: Orientation,
     pub force_linear: bool,
