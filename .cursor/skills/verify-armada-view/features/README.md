@@ -6,7 +6,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 - Run from the repository root.
 - Use the launch command in the recipe. Each helper uses its own runtime directory and X display.
-- Require `bash`, `Xvfb`, `xdotool`, `import`, `convert`, and `libxkbcommon-x11`.
+- Require `bash`, `Xvfb`, `xdotool`, `import`, `convert`, and `libxkbcommon-x11`. For xtask cleanup, check that `type -P kill` in Bash finds an executable.
 - For a stamped xtask instance, run `cargo xtask doctor` and require a title that starts with `Armada View`. `cargo xtask verify --feature` runs doctor for you. The redesign recorder checks its own visible window title before driving.
 - Never drive an instance that was not started by this verification run.
 
@@ -22,7 +22,7 @@ This directory is the maintained source for verifying the user-facing behavior o
 
 - Keep evidence of the action and the resulting screen, not only the final screenshot.
 - For xtask, pair the `.title.txt` file with the `.png` of the same step. For the redesign recorder, use the named PNG frames, walkthrough video, and control log when applicable.
-- When there is a title file, the PNG must show the same screen. A phase screen shows its phase label. Selected artwork shows the hero and the logo, or the game name when the logo is absent. Missing artwork shows the name and `Artwork unavailable`.
+- Check that the PNG matches the title. A phase screen shows its phase label. A hero appears with a logo or a text caption. Missing artwork shows a text caption and `Artwork unavailable`. The caption uses the Steam app ID if the name is unknown.
 - Keep xtask evidence under the feature ID. For a shared redesign recording, record the frame names for each feature in the run notes.
 - Report an unreachable path with the attempted command and the unmet precondition.
 - Do not report a skipped entry point as verified through a different path.

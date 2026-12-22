@@ -1,11 +1,11 @@
 # Shell phase
 
-Shell phase shows whether the bottom compositor is up. The panel reads `Waiting for bottom screen` until the bottom environment file appears. It then reads `No game selected`, and the title is `Armada View - No game`.
+On a dual-screen device, the panel reads `Waiting for bottom screen` until the bottom compositor publishes a valid display. When the screen is awake and on, attachment opens the Game screen. With no game running or selected, it reads `No game selected` and the title is `Armada View - No game`.
 
 ## Sub-features
 
 - `phase-waiting` shows the waiting phase for a dual-screen device whose bottom compositor is down.
-- `phase-attach` shows the no-game screen after the bottom environment file appears.
+- `phase-attach` opens the Game screen when the bottom display becomes available.
 
 ## How to get to it (user POV)
 
@@ -25,6 +25,8 @@ Preconditions:
 
 ## Gotchas
 
+- In `armada-bottom-env`, `WAYLAND_DISPLAY` and `GAMESCOPE_WAYLAND_DISPLAY` must name the same nonempty display. A malformed file leaves the previous phase visible.
+- If a Steam details page changes the expected no-game title, use the [isolated launch setting](../SKILL.md#launch).
 - Launch `presenting` and this drive fails closed, because the title is already `Armada View - No game`.
 - The before screenshot must show `Waiting for bottom screen`. A dark window with only the title file is a failed capture.
 - The after screenshot shows `No game selected` on the dark field. It does not show a hero.
