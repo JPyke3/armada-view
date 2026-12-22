@@ -484,15 +484,22 @@ mod tests {
             body
         }
 
-        fn event(&mut self, object: u32, opcode: u16, body: &[u8]) {
+        fn message(object: u32, opcode: u16, body: &[u8]) -> Vec<u8> {
             let mut bytes = ints(&[object, ((body.len() as u32 + 8) << 16) | u32::from(opcode)]);
             bytes.extend(body);
-            self.0.write_all(&bytes).unwrap();
+            bytes
+        }
+
+        fn event(&mut self, object: u32, opcode: u16, body: &[u8]) {
+            self.0
+                .write_all(&Self::message(object, opcode, body))
+                .unwrap();
         }
 
         fn sync_done(&mut self, callback: u32) {
-            self.event(callback, 0, &ints(&[0]));
-            self.event(1, 1, &ints(&[callback]));
+            let mut reply = Self::message(callback, 0, &ints(&[0]));
+            reply.extend(Self::message(1, 1, &ints(&[callback])));
+            self.0.write_all(&reply).unwrap();
         }
 
         fn initial_globals(&mut self, globals: &[(&str, u32)]) -> u32 {
