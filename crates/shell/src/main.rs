@@ -27,14 +27,13 @@ use armada_view_core::{
 };
 use iced::alignment::{Horizontal, Vertical};
 use iced::application::{Appearance, DefaultStyle};
-use iced::gradient::{Gradient, Linear};
-use iced::widget::{column, container, image, stack, text, Space};
+use iced::widget::{column, container, stack, text, Space};
 use iced::{
     event, keyboard, mouse, touch, Background, Color, ContentFit, Element, Event, Fill, Padding,
-    Point, Radians, Size, Subscription, Task, Theme, Vector,
+    Point, Size, Subscription, Task, Theme, Vector,
 };
 use idle::Idle;
-use logo::ArtworkCache;
+use logo::{ArtworkCache, Hero};
 use motion::{AmbientFrame, Motion};
 use navigation::{Action, Footer, Frame, Navigation, Screen};
 use performance::Performance;
@@ -469,7 +468,7 @@ impl Shell {
             } else {
                 start + AmbientFrame::DURATION
             };
-            return state.game_view(size, Some(AmbientFrame::at(start, at)));
+            return state.game_view(size, Some(AmbientFrame::at(start, at)), size.height);
         }
         let screen = state.navigation.screen();
         let settings = screen == Screen::Settings;
@@ -492,10 +491,16 @@ impl Shell {
             )),
         };
         let fullscreen = settings && state.control.fullscreen();
+        let sheet_lift = state.motion.sheet.value(now, animate);
         let mut artwork = if fullscreen || (!animate && sheet.is_some()) {
             Space::new(Fill, Fill).into()
         } else {
-            state.game_view(size, None)
+            let visible = if sheet.is_some() {
+                navigation::visible_artwork_height(size, sheet_lift)
+            } else {
+                size.height
+            };
+            state.game_view(size, None, visible)
         };
         if screen == Screen::Game && !state.session_frame.apps.is_empty() {
             artwork = stack![artwork, session_ui::dock(state.session_cards(), size)].into();
@@ -517,7 +522,7 @@ impl Shell {
                 },
                 fullscreen,
                 size,
-                sheet_lift: state.motion.sheet.value(now, animate),
+                sheet_lift,
                 page_offset: state.motion.page.value(now, animate),
                 tab_position: state.motion.tab.value(now, animate),
             },
@@ -533,7 +538,12 @@ impl Shell {
             .collect()
     }
 
-    fn game_view(&self, size: Size, ambient: Option<AmbientFrame>) -> Element<'_, Message> {
+    fn game_view(
+        &self,
+        size: Size,
+        ambient: Option<AmbientFrame>,
+        visible: f32,
+    ) -> Element<'_, Message> {
         let scale = navigation::scale(size);
         let padding = hero_padding(scale);
         let hero = self.images.hero();
@@ -550,7 +560,12 @@ impl Shell {
         let mut scene = stack![].width(Fill).height(Fill);
         if dim < 1.0 {
             let tag_opacity = frame.map_or(1.0, |frame| frame.tag_opacity);
-            scene = scene.push(self.game_art(hero, initial_logo, scale, tag_opacity));
+            scene = scene.push(self.game_art(
+                hero.map(|handle| Hero { handle, visible }),
+                initial_logo,
+                scale,
+                tag_opacity,
+            ));
             if frame.is_some() {
                 scene = scene.push(self.status.view(size));
             }
@@ -592,7 +607,7 @@ impl Shell {
 
     fn game_art<'a>(
         &'a self,
-        hero: Option<&'a image::Handle>,
+        hero: Option<Hero<'a>>,
         logo: Option<Size>,
         scale: f32,
         tag_opacity: f32,
@@ -648,7 +663,7 @@ impl Shell {
             .is_some_and(|start| now.saturating_duration_since(start) < AmbientFrame::DURATION);
         let animate =
             if !state.software_renderer.get() && (state.motion.active(now) || ambient_animating) {
-                iced::time::every(Duration::from_millis(16)).map(|_| Message::Animate)
+                iced::window::frames().map(|_| Message::Animate)
             } else {
                 Subscription::none()
             };
@@ -889,17 +904,13 @@ fn hero_padding(scale: f32) -> Padding {
 }
 
 fn hero_art<'a>(
-    handle: &'a image::Handle,
+    picture: Hero<'a>,
     label: String,
     logo: Option<Size>,
     scale: f32,
     playing: bool,
     tag_opacity: f32,
 ) -> Element<'a, Message> {
-    let picture = image::Image::new(handle.clone())
-        .content_fit(ContentFit::Cover)
-        .width(Fill)
-        .height(Fill);
     let title: Element<'_, Message> = match logo {
         Some(size) => Space::with_height(size.height).into(),
         None => text(label)
@@ -929,9 +940,11 @@ fn hero_art<'a>(
         .height(Fill)
         .padding(hero_padding(scale))
         .align_y(Vertical::Bottom)
-        .align_x(Horizontal::Left)
-        .style(scrim_style);
-    stack![picture, caption].width(Fill).height(Fill).into()
+        .align_x(Horizontal::Left);
+    stack![Element::new(picture), caption]
+        .width(Fill)
+        .height(Fill)
+        .into()
 }
 
 fn caption(id: &AppId, name: &Option<GameName>) -> String {
@@ -948,34 +961,6 @@ fn secondary_ink() -> Color {
 fn field_style(_theme: &Theme) -> container::Style {
     container::Style {
         background: Some(Background::Color(style::FIELD)),
-        ..container::Style::default()
-    }
-}
-
-fn scrim_style(_theme: &Theme) -> container::Style {
-    let transparent = Color {
-        a: 0.0,
-        ..style::FIELD
-    };
-    let scrim = Linear::new(Radians::PI)
-        .add_stop(
-            0.0,
-            Color {
-                a: 0.84,
-                ..style::FIELD
-            },
-        )
-        .add_stop(0.23, transparent)
-        .add_stop(0.49, transparent)
-        .add_stop(
-            1.0,
-            Color {
-                a: 0.88,
-                ..style::FIELD
-            },
-        );
-    container::Style {
-        background: Some(Background::Gradient(Gradient::Linear(scrim))),
         ..container::Style::default()
     }
 }

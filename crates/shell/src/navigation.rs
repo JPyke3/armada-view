@@ -180,7 +180,11 @@ impl Navigation {
             .width(Fill)
             .height(Fill)
             .style(move |_| {
-                let radius = if fullscreen { 0.0 } else { 40.0 * scale };
+                let radius = if fullscreen {
+                    0.0
+                } else {
+                    SHEET_RADIUS * scale
+                };
                 container::Style::from(SHEET).border(
                     border::rounded(border::Radius::new(0).top(radius))
                         .width(2.0 * scale)
@@ -209,6 +213,13 @@ pub fn scale(size: Size) -> f32 {
 
 pub fn status_height(size: Size) -> f32 {
     112.0 * scale(size)
+}
+
+const SHEET_RADIUS: f32 = 40.0;
+
+pub fn visible_artwork_height(size: Size, lift: f32) -> f32 {
+    let top = status_height(size);
+    (top + lift * (size.height - top) + SHEET_RADIUS * scale(size)).min(size.height)
 }
 
 const CORNER: f32 = 128.0;

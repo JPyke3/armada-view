@@ -1,7 +1,8 @@
 use ::image::imageops::FilterType;
 use ::image::RgbaImage;
+use iced::advanced::{layout, mouse, renderer, widget::Tree, Layout, Widget};
 use iced::widget::{image, stack};
-use iced::{ContentFit, Element, Size};
+use iced::{ContentFit, Element, Fill, Point, Rectangle, Renderer, Size, Theme};
 use std::fs::{self, Metadata};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -33,6 +34,81 @@ pub fn find_hashed(app_cache: &Path, names: &[&str]) -> Option<(PathBuf, Metadat
                 .cmp(&b_meta.modified().ok())
                 .then_with(|| a_path.cmp(b_path))
         })
+}
+
+pub(super) struct Hero<'a> {
+    pub handle: &'a image::Handle,
+    pub visible: f32,
+}
+
+impl<Message> Widget<Message, Theme, Renderer> for Hero<'_> {
+    fn size(&self) -> Size<iced::Length> {
+        Size::new(Fill, Fill)
+    }
+
+    fn layout(&self, _: &mut Tree, _: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _: &Tree,
+        renderer: &mut Renderer,
+        _: &Theme,
+        _: &renderer::Style,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::image::Renderer as _;
+        use iced::advanced::{image, Renderer as _};
+        let bounds = layout.bounds();
+        let Some(clip) = (Rectangle {
+            height: self.visible,
+            ..bounds
+        })
+        .intersection(viewport) else {
+            return;
+        };
+        let pixels = renderer.measure_image(self.handle);
+        let size = ContentFit::Cover.fit(
+            Size::new(pixels.width as f32, pixels.height as f32),
+            bounds.size(),
+        );
+        let origin = Point::new(
+            bounds.center_x() - size.width / 2.0,
+            bounds.center_y() - size.height / 2.0,
+        );
+        renderer.with_layer(clip, |renderer| {
+            renderer.draw_image(
+                image::Image::new(self.handle.clone()).snap(true),
+                Rectangle::new(origin, size),
+            );
+            renderer.draw_image(image::Image::new(scrim().clone()).snap(true), bounds);
+        });
+    }
+}
+
+// The same vertical gradient covers every hero. Sample one cached column across the panel.
+fn scrim() -> &'static image::Handle {
+    static SCRIM: std::sync::OnceLock<image::Handle> = std::sync::OnceLock::new();
+    SCRIM.get_or_init(|| {
+        let [r, g, b, _] = crate::style::FIELD.into_rgba8();
+        let ease = |t: f32| {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        const ROWS: u32 = 1024;
+        let pixels: Vec<_> = (0..ROWS)
+            .flat_map(|row| {
+                let y = (row as f32 + 0.5) / ROWS as f32;
+                let top = 0.84 * ease(1.0 - y / 0.23);
+                let bottom = 0.88 * ease((y - 0.49) / 0.51);
+                [r, g, b, (255.0 * top.max(bottom)).round() as u8]
+            })
+            .collect();
+        image::Handle::from_rgba(1, ROWS, pixels)
+    })
 }
 
 #[derive(Debug)]
