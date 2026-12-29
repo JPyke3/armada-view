@@ -6,110 +6,170 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-pub fn running_app(
-    steam_root: &Path,
-    registry: &Path,
-    _proc_root: Option<&Path>,
-) -> Result<Selection, String> {
-    #[cfg(target_os = "linux")]
-    if !crate::inside_flatpak() {
-        let path = steam_root.join("logs/gameprocess_log.txt");
-        match read_log_tail(&path) {
-            Ok(Some((log, partial_start))) => {
-                let proc_root = _proc_root.unwrap_or_else(|| Path::new("/proc"));
-                return Ok(selection(running_in_log(&log, partial_start, |pid| {
-                    pid_is_live(proc_root, pid)
-                })));
+pub fn library_dirs(root: &Path) -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![root.join("steamapps")];
+    if let Ok(text) = fs::read_to_string(dirs[0].join("libraryfolders.vdf"))
+        .or_else(|_| fs::read_to_string(root.join("config/libraryfolders.vdf")))
+    {
+        for path in armada_view_core::parse_library_paths(&text) {
+            let path = Path::new(&path);
+            if path.is_absolute() {
+                let dir = path.join("steamapps");
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
             }
-            Ok(None) => {}
-            Err(err) => return Err(format!("reading {}: {err}", path.display())),
         }
     }
-    match fs::read_to_string(registry) {
-        Ok(registry) => parse_running_app(&registry).map_err(|err| format!("registry: {err:?}")),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Selection::None),
-        Err(err) => Err(format!("reading {}: {err}", registry.display())),
+    dirs
+}
+
+#[derive(Default, Debug)]
+pub struct Tracker {
+    offset: u64,
+    anchor: Vec<u8>,
+    tracked: std::collections::HashMap<u32, (AppId, u64)>,
+    starts: std::collections::HashMap<u32, u64>,
+    registry: Option<(Instant, Selection)>,
+}
+
+impl Tracker {
+    pub fn running_app(
+        &mut self,
+        root: &Path,
+        registry: &Path,
+        proc_root: Option<&Path>,
+    ) -> Selection {
+        if cfg!(target_os = "linux") && !crate::inside_flatpak() {
+            if let Ok(file) = fs::File::open(root.join("logs/gameprocess_log.txt")) {
+                let proc_root = proc_root.unwrap_or_else(|| Path::new("/proc"));
+                if let Ok(id) = self.read_events(file, |pid| process_start(proc_root, pid)) {
+                    self.registry = None;
+                    return selection(id);
+                }
+            }
+        }
+        match fs::read_to_string(registry)
+            .ok()
+            .and_then(|text| parse_running_app(&text).ok())
+        {
+            Some(value) => {
+                self.registry = Some((Instant::now(), value.clone()));
+                value
+            }
+            None => self
+                .registry
+                .as_ref()
+                .filter(|(at, _)| at.elapsed() < Duration::from_secs(1))
+                .map_or(Selection::None, |(_, value)| value.clone()),
+        }
     }
-}
 
-#[cfg(target_os = "linux")]
-fn read_log_tail(path: &Path) -> io::Result<Option<(Vec<u8>, bool)>> {
-    use std::io::{Seek, SeekFrom};
+    fn read_events(
+        &mut self,
+        mut file: impl Read + io::Seek,
+        start: impl Fn(u32) -> Option<u64>,
+    ) -> io::Result<Option<AppId>> {
+        use io::{BufRead, SeekFrom};
+        // Check the previous boundary before resuming a rotated or rewritten log.
+        file.seek(SeekFrom::Start(self.offset - self.anchor.len() as u64))?;
+        let mut boundary = vec![0; self.anchor.len()];
+        if file.read_exact(&mut boundary).is_err() || boundary != self.anchor {
+            file.rewind()?;
+            self.offset = 0;
+            self.anchor.clear();
+            self.tracked.clear();
+        }
+        let mut reader = io::BufReader::new(file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            reader.read_until(b'\n', &mut line)?;
+            if !line.ends_with(b"\n") {
+                break;
+            }
+            self.offset += line.len() as u64;
+            self.anchor.clear();
+            self.anchor
+                .extend_from_slice(&line[line.len().saturating_sub(128)..]);
+            self.event(String::from_utf8_lossy(&line).trim_end());
+        }
+        self.tracked.retain(|&pid, _| {
+            let Some(current) = start(pid) else {
+                return false;
+            };
+            *self.starts.entry(pid).or_insert(current) == current
+        });
+        self.starts.retain(|pid, _| self.tracked.contains_key(pid));
+        Ok(self
+            .tracked
+            .values()
+            .max_by_key(|(_, order)| order)
+            .map(|(id, _)| *id))
+    }
 
-    const LOG_TAIL_BYTES: u64 = 128 * 1024;
-    let mut file = match fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    let start = file.metadata()?.len().saturating_sub(LOG_TAIL_BYTES);
-    // Include one byte before the tail so a line at the exact boundary is kept.
-    file.seek(SeekFrom::Start(start.saturating_sub(1)))?;
-    let mut bytes = Vec::new();
-    file.take(LOG_TAIL_BYTES + u64::from(start > 0))
-        .read_to_end(&mut bytes)?;
-    Ok(Some((bytes, start > 0)))
-}
-
-#[cfg(target_os = "linux")]
-fn pid_is_live(proc_root: &Path, pid: u32) -> bool {
-    fs::read_to_string(proc_root.join(format!("{pid}/stat")))
-        .ok()
-        .and_then(|stat| stat.rsplit_once(") ")?.1.as_bytes().first().copied())
-        .is_some_and(|state| !matches!(state, b'Z' | b'X' | b'x'))
-}
-
-#[cfg(any(target_os = "linux", test))]
-fn running_in_log(log: &[u8], partial_start: bool, live: impl Fn(u32) -> bool) -> Option<AppId> {
-    use std::collections::HashMap;
-
-    let log = String::from_utf8_lossy(log);
-    let log = if partial_start {
-        log.split_once('\n')?.1
-    } else {
-        &log
-    };
-    let complete = &log[..=log.rfind('\n')?];
-    let mut tracked = HashMap::new();
-    for (order, line) in complete.lines().enumerate() {
+    fn event(&mut self, line: &str) {
+        let tracked = &mut self.tracked;
         let Some((_, message)) = line
             .strip_prefix('[')
             .and_then(|line| line.split_once("] "))
         else {
-            continue;
+            return;
         };
         if message.starts_with("Client version: ") {
             tracked.clear();
+            self.starts.clear();
         } else if let Some(removed) = message
             .strip_prefix("Remove ")
             .and_then(|message| message.strip_suffix(" from running list"))
             .and_then(app_id)
         {
             tracked.retain(|_, (id, _)| *id != removed);
+            self.starts.retain(|pid, _| tracked.contains_key(pid));
         } else if let Some((id, action)) = message
             .strip_prefix("AppID ")
             .and_then(|message| message.split_once(' '))
             .and_then(|(raw, action)| Some((app_id(raw)?, action)))
         {
             if let Some(pid) = tracked_pid(action, "adding PID ", " as a tracked process") {
-                tracked.insert(pid, (id, order));
+                tracked.insert(pid, (id, self.offset));
             } else if let Some(pid) = tracked_pid(action, "no longer tracking PID ", ", exit code ")
             {
                 if tracked.get(&pid).is_some_and(|(app, _)| *app == id) {
                     tracked.remove(&pid);
+                    self.starts.remove(&pid);
                 }
             }
         }
     }
-    let mut tracked: Vec<_> = tracked.into_iter().collect();
-    tracked.sort_unstable_by_key(|(_, (_, order))| *order);
-    tracked
-        .into_iter()
-        .rev()
-        .find_map(|(pid, (id, _))| live(pid).then_some(id))
 }
 
-#[cfg(any(target_os = "linux", test))]
+fn process_start(root: &Path, pid: u32) -> Option<u64> {
+    let stat = fs::read_to_string(root.join(format!("{pid}/stat"))).ok()?;
+    let mut fields = stat.rsplit_once(") ")?.1.split_whitespace();
+    if matches!(fields.next()?, "Z" | "X" | "x") {
+        return None;
+    }
+    // /proc stat field 22 is the start time in ticks since boot.
+    match fields.nth(18) {
+        Some(ticks) => ticks.parse().ok(),
+        None if root != Path::new("/proc") => Some(0),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+fn running_in_log(log: &[u8], partial_start: bool, live: impl Fn(u32) -> bool) -> Option<AppId> {
+    let log = if partial_start {
+        &log[log.iter().position(|&b| b == b'\n')? + 1..]
+    } else {
+        log
+    };
+    Tracker::default()
+        .read_events(io::Cursor::new(log), |pid| live(pid).then_some(1))
+        .unwrap()
+}
+
 fn tracked_pid(action: &str, prefix: &str, suffix: &str) -> Option<u32> {
     let pid = action
         .strip_prefix(prefix)?
@@ -286,6 +346,23 @@ fn selection(id: Option<AppId>) -> Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn busy_logs_keep_live_processes_but_never_revive_reused_pids() {
+        let mut tracker = Tracker::default();
+        let mut log = "[now] AppID 620 adding PID 42 as a tracked process\n".to_owned();
+        let mut poll = |text: &str, start| {
+            tracker
+                .read_events(io::Cursor::new(text), |_| Some(start))
+                .unwrap()
+                .map(AppId::get)
+        };
+        assert_eq!(poll(&log, 1), Some(620));
+        log.push_str(&"unrelated event\n".repeat(10000));
+        assert_eq!(poll(&log, 1), Some(620));
+        assert_eq!(poll(&log, 2), None);
+        assert_eq!(poll(&log, 2), None);
+    }
 
     const LAUNCH: &str = "[2026-11-29 10:54:58] AppID 1145350 adding PID 14335 as a tracked process \"steam-launch-wrapper\"\r\n\
         [2026-11-29 10:55:04] AppID 1145350 adding PID 14649 as a tracked process\r\n\

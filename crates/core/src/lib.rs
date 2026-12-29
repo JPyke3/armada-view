@@ -15,8 +15,8 @@ pub use host::{
     SecondaryState, SystemPower, VisiblePhase,
 };
 pub use library::{
-    artwork_screen, parse_manifest_name, parse_running_app, parse_selection, AppId, ArtPresence,
-    ArtworkScreen, GameName, LibraryError, Selection,
+    artwork_screen, parse_library_paths, parse_manifest_name, parse_running_app, parse_selection,
+    AppId, ArtPresence, ArtworkScreen, GameName, LibraryError, Selection,
 };
 pub use name::{
     ConnectorName, DeviceId, DeviceName, NameError, TouchscreenName, WaylandDisplayName,

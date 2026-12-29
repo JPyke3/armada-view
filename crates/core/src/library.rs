@@ -127,8 +127,16 @@ pub fn parse_running_app(registry_vdf: &str) -> Result<Selection, LibraryError> 
 }
 
 pub fn parse_manifest_name(appmanifest_acf: &str) -> Option<GameName> {
-    let token = quoted_value(appmanifest_acf, "name")?;
-    GameName::new(token).ok()
+    vdf_pairs(appmanifest_acf).find_map(|(key, value)| {
+        (key == "name")
+            .then(|| GameName::new(&value).ok())
+            .flatten()
+    })
+}
+
+pub fn parse_library_paths(text: &str) -> impl Iterator<Item = String> + '_ {
+    vdf_pairs(text)
+        .filter_map(|(key, value)| (key == "path" || key.parse::<u32>().is_ok()).then_some(value))
 }
 
 fn selection_from_id(raw: u32) -> Selection {
@@ -138,8 +146,37 @@ fn selection_from_id(raw: u32) -> Selection {
     }
 }
 
-fn quoted_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
-    next_quoted(after_key(text, key)?)
+fn vdf_pairs(text: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    let mut chars = text.chars().peekable();
+    std::iter::from_fn(move || {
+        let mut key = None;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '/' if chars.peek() == Some(&'/') => {
+                    chars.by_ref().find(|&c| c == '\n');
+                }
+                '{' | '}' => key = None,
+                '"' => {
+                    let mut token = String::new();
+                    loop {
+                        match chars.next()? {
+                            '"' => break,
+                            '\\' if matches!(chars.peek(), Some('"' | '\\')) => {
+                                token.push(chars.next()?)
+                            }
+                            c => token.push(c),
+                        }
+                    }
+                    if let Some(key) = key {
+                        return Some((key, token));
+                    }
+                    key = Some(token);
+                }
+                _ => {}
+            }
+        }
+        None
+    })
 }
 
 fn after_key<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -161,6 +198,20 @@ mod tests {
         artwork_screen, parse_manifest_name, parse_running_app, parse_selection, AppId,
         ArtPresence, ArtworkScreen, GameName, Selection,
     };
+
+    #[test]
+    fn escaped_names_and_library_paths() {
+        assert_eq!(
+            parse_manifest_name(r#""name" "A \"quoted\" game""#)
+                .unwrap()
+                .as_str(),
+            "A \"quoted\" game"
+        );
+        assert_eq!(
+            super::parse_library_paths(r#""1" { "path" "/sd card" }"#).collect::<Vec<_>>(),
+            ["/sd card"]
+        );
+    }
 
     fn app(id: u32, name: Option<&str>) -> Selection {
         Selection::App {

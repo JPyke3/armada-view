@@ -125,6 +125,7 @@ struct Shell {
     power: Option<power::Monitor>,
     artwork: ArtworkScreen,
     images: ArtworkCache,
+    tracker: std::sync::Arc<std::sync::Mutex<steam::Tracker>>,
     focus: Option<steam::Focus>,
     idle: Idle,
     settings: Settings,
@@ -191,6 +192,7 @@ impl Shell {
             power: None,
             artwork: ArtworkScreen::NoGame,
             images: ArtworkCache::default(),
+            tracker: Default::default(),
             focus: None,
             idle: Idle::new(Instant::now()),
             settings,
@@ -367,7 +369,7 @@ impl Shell {
                     self.animate_settings_page(depth);
                     return;
                 }
-                Action::Close | Action::Select(_) if !self.control.can_close() => return,
+                Action::Close | Action::Select(_) if !self.control.can_close(action) => return,
                 _ => {}
             }
         }
@@ -636,7 +638,13 @@ impl Shell {
             )
             .style(field_style)
             .into(),
-            ArtworkScreen::MissingArt { id, name } => missing(caption(id, name), logo.is_some()),
+            ArtworkScreen::MissingArt { id, name } => artwork_message(
+                caption(id, name),
+                logo.is_some(),
+                true,
+                self.running_game.is_some(),
+                tag_opacity,
+            ),
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
                 if let Some(handle) = hero {
@@ -649,7 +657,13 @@ impl Shell {
                         tag_opacity,
                     )
                 } else {
-                    name_only(label, logo.is_some())
+                    artwork_message(
+                        label,
+                        logo.is_some(),
+                        false,
+                        self.running_game.is_some(),
+                        tag_opacity,
+                    )
                 }
             }
         }
@@ -672,9 +686,7 @@ impl Shell {
         } else {
             iced::window::open_events().map(Message::WindowOpened)
         };
-        let focus = if state.paths.selection.is_none()
-            && visible(&state.host) == VisiblePhase::Presenting
-        {
+        let focus = if state.paths.selection.is_none() {
             Subscription::run(steam::focus_changes).map(Message::Focus)
         } else {
             Subscription::none()
@@ -762,12 +774,11 @@ impl Shell {
                     .poll(now, previous, phase, self.settings.ambient_timeout());
             }
         } else if previous == VisiblePhase::Presenting {
-            self.focus = None;
             self.library_poll = None;
             self.motion.finish();
             self.apps.dismiss_dialog();
             if !matches!(phase, VisiblePhase::Suspended | VisiblePhase::OutputDark) {
-                self.control.close();
+                self.control.interrupt();
                 self.navigation.update(Action::Close);
             }
         }
@@ -792,11 +803,28 @@ impl Shell {
         let registry = self.paths.steam_registry.clone();
         let targets = self.paths.steam_targets.clone();
         let focus = self.focus.clone();
+        let tracker = self.tracker.clone();
         let images = self.images.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || {
-                    let running = steam::running_app(&root, &registry, proc.as_deref())?;
+                    let mut running =
+                        tracker
+                            .lock()
+                            .unwrap()
+                            .running_app(&root, &registry, proc.as_deref());
+                    if let (
+                        Selection::App { id, name },
+                        Some(Selection::App {
+                            id: focused,
+                            name: known,
+                        }),
+                    ) = (&mut running, focus.clone().map(steam::Focus::selection))
+                    {
+                        if *id == focused {
+                            *name = known;
+                        }
+                    }
                     let account = focus.as_ref().map_or(0, |focus| focus.account);
                     let browsing = if running == Selection::None {
                         focus
@@ -816,6 +844,7 @@ impl Shell {
 
     fn apply_library(&mut self, frame: LibraryFrame) {
         if self.artwork != frame.screen || self.running_game != frame.running {
+            self.idle.interact(Instant::now());
             self.control
                 .sync_game(&frame.screen, frame.running.is_some());
         }
@@ -823,9 +852,6 @@ impl Shell {
             self.performance
                 .set_game(frame.running.as_ref().map(|(id, _)| id.get()));
             self.running_game = frame.running;
-        }
-        if self.artwork != frame.screen {
-            self.idle.interact(Instant::now());
         }
         self.artwork = frame.screen;
         self.images = frame.images;
@@ -863,24 +889,29 @@ fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-fn name_only<'a>(label: String, has_logo: bool) -> Element<'a, Message> {
-    artwork_message(text(label).size(40).color(Color::WHITE), has_logo)
-}
-
-fn missing<'a>(label: String, has_logo: bool) -> Element<'a, Message> {
-    let body = column![
-        text(label).size(40).color(Color::WHITE),
-        text("Artwork unavailable").size(24).color(secondary_ink()),
-    ]
-    .spacing(12)
-    .align_x(Horizontal::Center);
-    artwork_message(body, has_logo)
+fn now_playing(scale: f32, opacity: f32) -> iced::widget::Text<'static> {
+    text("N O W   P L A Y I N G")
+        .size(24.0 * scale)
+        .font(style::SEMIBOLD)
+        .color(Color {
+            a: opacity,
+            ..style::INK
+        })
 }
 
 fn artwork_message<'a>(
-    body: impl Into<Element<'a, Message>>,
+    label: String,
     has_logo: bool,
+    missing: bool,
+    playing: bool,
+    opacity: f32,
 ) -> Element<'a, Message> {
+    let body = column![]
+        .spacing(12)
+        .align_x(Horizontal::Center)
+        .push_maybe(playing.then(|| now_playing(1.0, opacity)))
+        .push(text(label).size(40).center().color(Color::WHITE))
+        .push_maybe(missing.then(|| text("Artwork unavailable").size(24).color(secondary_ink())));
     let field = container(body).center(Fill).style(field_style);
     if has_logo {
         field.align_y(Vertical::Bottom).padding([56, 48]).into()
@@ -920,18 +951,9 @@ fn hero_art<'a>(
             .into(),
     };
     let caption = if playing {
-        column![
-            text("N O W   P L A Y I N G")
-                .size(24.0 * scale)
-                .font(style::SEMIBOLD)
-                .color(Color {
-                    a: tag_opacity,
-                    ..style::INK
-                }),
-            title,
-        ]
-        .spacing(28.0 * scale)
-        .into()
+        column![now_playing(scale, tag_opacity), title,]
+            .spacing(28.0 * scale)
+            .into()
     } else {
         title
     };
@@ -949,7 +971,15 @@ fn hero_art<'a>(
 
 fn caption(id: &AppId, name: &Option<GameName>) -> String {
     match name {
-        Some(name) => name.as_str().to_string(),
+        Some(name) => {
+            let mut chars = name.as_str().chars();
+            let mut title: String = chars.by_ref().take(40).collect();
+            if chars.next().is_some() {
+                title.truncate(title.trim_end().len());
+                title.push('…');
+            }
+            title
+        }
         None => id.to_string(),
     }
 }
@@ -982,13 +1012,13 @@ fn load_library(
     account: u32,
     mut images: ArtworkCache,
 ) -> Result<LibraryFrame, String> {
-    let running = fill_name(root, running)?;
+    let running = fill_name(root, running);
     let selection = if running == Selection::None {
-        fill_name(root, browsing)?
+        fill_name(root, browsing)
     } else {
         running.clone()
     };
-    let (hero, logo) = if let Selection::App { id, .. } = &selection {
+    if let Selection::App { id, .. } = &selection {
         let cache = root.join("appcache/librarycache");
         let app = cache.join(id.to_string());
         let grid = (account != 0).then(|| root.join(format!("userdata/{account}/config/grid")));
@@ -1002,16 +1032,20 @@ fn load_library(
             app.join("library_hero.png"),
             cache.join(format!("{id}_library_hero.jpg")),
         ]))
-        .or_else(|| logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"]));
+        .chain(
+            std::iter::once_with(|| {
+                logo::find_hashed(&app, &["library_hero.jpg", "library_hero.png"])
+            })
+            .flatten(),
+        );
         let logo = library_asset(
             custom("logo").chain([app.join("logo.png"), cache.join(format!("{id}_logo.png"))]),
         )
-        .or_else(|| logo::find_hashed(&app, &["logo.png"]));
-        (hero, logo)
+        .chain(std::iter::once_with(|| logo::find_hashed(&app, &["logo.png"])).flatten());
+        images.refresh(hero, logo);
     } else {
-        (None, None)
-    };
-    images.refresh(hero, logo);
+        images = ArtworkCache::default();
+    }
     let art = if images.hero().is_some() {
         ArtPresence::Present
     } else {
@@ -1034,22 +1068,21 @@ fn fixture_selection(path: &Path) -> Result<Selection, String> {
     }
 }
 
-fn fill_name(root: &Path, selection: Selection) -> Result<Selection, String> {
+fn fill_name(root: &Path, selection: Selection) -> Selection {
     let Selection::App { id, name: None } = selection else {
-        return Ok(selection);
+        return selection;
     };
-    let path = root.join(format!("steamapps/appmanifest_{id}.acf"));
-    match read_text(&path)? {
-        Some(text) => Ok(Selection::App {
-            id,
-            name: parse_manifest_name(&text),
-        }),
-        None => Ok(Selection::App { id, name: None }),
-    }
+    let name = steam::library_dirs(root).into_iter().find_map(|dir| {
+        let text = fs::read_to_string(dir.join(format!("appmanifest_{id}.acf"))).ok()?;
+        parse_manifest_name(&text)
+    });
+    Selection::App { id, name }
 }
 
-fn library_asset(candidates: impl IntoIterator<Item = PathBuf>) -> Option<(PathBuf, fs::Metadata)> {
-    candidates.into_iter().find_map(|path| {
+fn library_asset(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> impl Iterator<Item = (PathBuf, fs::Metadata)> {
+    candidates.into_iter().filter_map(|path| {
         let metadata = path.metadata().ok()?;
         metadata.is_file().then_some((path, metadata))
     })

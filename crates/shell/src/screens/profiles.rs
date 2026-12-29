@@ -22,8 +22,9 @@ pub(super) fn installed_games() -> Value {
         .map(PathBuf::from)
         .unwrap_or_else(crate::default_steam_root);
     let mut installed = BTreeMap::new();
-    for entry in fs::read_dir(steam.join("steamapps"))
+    for entry in crate::steam::library_dirs(&steam)
         .into_iter()
+        .flat_map(fs::read_dir)
         .flatten()
         .filter_map(Result::ok)
     {
@@ -44,7 +45,9 @@ pub(super) fn installed_games() -> Value {
         if let Ok(file) = fs::File::open(entry.path()) {
             if file.take(128 * 1024).read_to_string(&mut manifest).is_ok() {
                 if let Some(name) = parse_manifest_name(&manifest) {
-                    installed.insert(id.to_owned(), name.as_str().to_owned());
+                    installed
+                        .entry(id.to_owned())
+                        .or_insert_with(|| name.as_str().to_owned());
                 }
             }
         }

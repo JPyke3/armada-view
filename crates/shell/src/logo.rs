@@ -180,8 +180,8 @@ fn monochrome(image: &mut RgbaImage, white: u32) {
 
 #[derive(Clone, Debug, Default)]
 pub struct ArtworkCache {
-    hero: Option<Arc<Asset<image::Handle>>>,
-    logo: Option<Arc<Asset<Logo>>>,
+    hero: Vec<Arc<Asset<image::Handle>>>,
+    logo: Vec<Arc<Asset<Logo>>>,
 }
 
 #[derive(Debug)]
@@ -202,8 +202,8 @@ struct Revision {
 impl ArtworkCache {
     pub fn refresh(
         &mut self,
-        hero: Option<(PathBuf, Metadata)>,
-        logo: Option<(PathBuf, Metadata)>,
+        hero: impl IntoIterator<Item = (PathBuf, Metadata)>,
+        logo: impl IntoIterator<Item = (PathBuf, Metadata)>,
     ) {
         refresh(&mut self.hero, hero, |path| {
             let pixels = ::image::open(path).ok()?.into_rgba8();
@@ -217,33 +217,43 @@ impl ArtworkCache {
     }
 
     pub fn hero(&self) -> Option<&image::Handle> {
-        self.hero.as_ref()?.value.as_ref()
+        self.hero.last()?.value.as_ref()
     }
 
     pub fn logo(&self) -> Option<&Logo> {
-        self.logo.as_ref()?.value.as_ref()
+        self.logo.last()?.value.as_ref()
     }
 }
 
 fn refresh<T>(
-    entry: &mut Option<Arc<Asset<T>>>,
-    file: Option<(PathBuf, Metadata)>,
-    load: impl FnOnce(&Path) -> Option<T>,
+    entry: &mut Vec<Arc<Asset<T>>>,
+    files: impl IntoIterator<Item = (PathBuf, Metadata)>,
+    load: impl Fn(&Path) -> Option<T>,
 ) {
-    let revision = file.map(|(path, meta)| Revision {
-        path,
-        modified: meta.modified().ok(),
-        len: meta.len(),
-        #[cfg(unix)]
-        identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
-    });
-    if entry.as_ref().map(|entry| &entry.revision) != revision.as_ref() {
-        *entry = revision.map(|revision| {
-            Arc::new(Asset {
-                value: load(&revision.path),
-                revision,
-            })
-        });
+    let previous = std::mem::take(entry);
+    for (path, meta) in files {
+        let revision = Revision {
+            path,
+            modified: meta.modified().ok(),
+            len: meta.len(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
+        };
+        let asset = previous
+            .iter()
+            .find(|asset| asset.revision == revision)
+            .cloned()
+            .unwrap_or_else(|| {
+                Arc::new(Asset {
+                    value: load(&revision.path),
+                    revision,
+                })
+            });
+        let loaded = asset.value.is_some();
+        entry.push(asset);
+        if loaded {
+            break;
+        }
     }
 }
 

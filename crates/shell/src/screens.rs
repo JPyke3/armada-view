@@ -120,7 +120,7 @@ pub enum Modal {
     FanCopy,
     FanDelete,
     FanReview,
-    FanDiscard,
+    FanDiscard(crate::navigation::Action),
 }
 
 #[derive(Clone, Debug)]
@@ -353,7 +353,13 @@ impl SettingsUi {
         };
     }
 
-    pub fn can_close(&mut self) -> bool {
+    pub fn interrupt(&mut self) {
+        let draft = self.cooling.take().filter(cooling::Cooling::dirty);
+        self.close();
+        self.cooling = draft;
+    }
+
+    pub fn can_close(&mut self, destination: crate::navigation::Action) -> bool {
         if self.dismiss_brightness()
             || self.pending.is_some_and(Job::writes)
             || self.light_write_queued()
@@ -365,7 +371,7 @@ impl SettingsUi {
             return false;
         }
         if self.cooling.as_ref().is_some_and(cooling::Cooling::dirty) {
-            self.modal = Some(Modal::FanDiscard);
+            self.modal = Some(Modal::FanDiscard(destination));
             return false;
         }
         true
@@ -397,7 +403,7 @@ impl SettingsUi {
             Page::Group(Group::Cooling)
                 if self.cooling.as_ref().is_some_and(cooling::Cooling::dirty) =>
             {
-                self.modal = Some(Modal::FanDiscard);
+                self.modal = Some(Modal::FanDiscard(crate::navigation::Action::Back));
                 return;
             }
             _ => Page::Home,
@@ -732,6 +738,9 @@ impl SettingsUi {
         self.notice = None;
         match action {
             Action::Open(group) => {
+                if group == Group::Game {
+                    self.games = None;
+                }
                 self.page = Page::Group(group);
                 return self.load();
             }
@@ -897,7 +906,9 @@ impl SettingsUi {
                     fans.revert();
                 }
                 if matches!(action, Action::FanDiscard) {
-                    self.page = Page::Home;
+                    if let Some(Modal::FanDiscard(destination)) = self.modal.take() {
+                        return Task::done(Message::Navigate(destination));
+                    }
                 }
                 self.modal = None;
             }
@@ -1421,7 +1432,7 @@ impl SettingsUi {
             Modal::PowerReset => ui::modal("Reset this power profile?", column![
                 ui::muted("Restore factory settings and remove frequency overrides for the selected profile. Other profiles are not changed."),
                 ui::action("Reset profile", self.enabled().then_some(Action::ResetPower))].spacing(18).into()),
-            Modal::FanDiscard => ui::modal("Discard cooling draft?", column![ui::muted("Your changes have not been saved. Cancel to keep editing."),
+            Modal::FanDiscard(_) => ui::modal("Discard cooling draft?", column![ui::muted("Your changes have not been saved. Cancel to keep editing."),
                 ui::action("Discard draft", Some(Action::FanDiscard))].spacing(18).into()),
             _ => cooling::modal(self, modal),
         }
