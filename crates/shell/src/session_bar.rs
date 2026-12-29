@@ -210,9 +210,9 @@ impl Geometry {
             return None;
         }
         Some(if x < f64::from(self.target_width) {
-            Action::Home
-        } else {
             Action::Overview
+        } else {
+            Action::Home
         })
     }
 
@@ -226,7 +226,7 @@ impl Geometry {
                 .unwrap();
         bar.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 102));
         let side = self.target_width as f32 * 48.0 / 160.0;
-        for (index, icon) in [Icon::Home, Icon::Overview].into_iter().enumerate() {
+        for (index, icon) in [Icon::Overview, Icon::Home].into_iter().enumerate() {
             let svg = icon.svg(crate::style::INK);
             let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
             let x = (index as f32 + 0.5) * self.target_width as f32 - side / 2.0;
@@ -594,7 +594,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn home_has_three_bars_and_overview_has_a_hollow_square() {
+    fn overview_has_three_bars_and_home_has_a_hollow_square() {
         for panel in [(1240, 1080), (1280, 960), (1024, 768), (960, 720)] {
             let geometry = Geometry::for_panel(panel).unwrap();
             let mut pixels = vec![0; (geometry.width() * geometry.height * 4) as usize];
@@ -619,10 +619,10 @@ mod tests {
     #[test]
     fn corner_hit_targets_exclude_the_rest_of_the_app() {
         let geometry = Geometry::for_panel((1240, 1080)).unwrap();
-        assert_eq!(geometry.target((0.0, 0.0)), Some(Action::Home));
-        assert_eq!(geometry.target((159.99, 103.99)), Some(Action::Home));
-        assert_eq!(geometry.target((160.0, 0.0)), Some(Action::Overview));
-        assert_eq!(geometry.target((319.99, 103.99)), Some(Action::Overview));
+        assert_eq!(geometry.target((0.0, 0.0)), Some(Action::Overview));
+        assert_eq!(geometry.target((159.99, 103.99)), Some(Action::Overview));
+        assert_eq!(geometry.target((160.0, 0.0)), Some(Action::Home));
+        assert_eq!(geometry.target((319.99, 103.99)), Some(Action::Home));
         for outside in [(-0.1, 52.0), (320.0, 52.0), (80.0, -0.1), (80.0, 104.0)] {
             assert_eq!(geometry.target(outside), None);
         }
@@ -633,8 +633,8 @@ mod tests {
         let geometry = Geometry::for_panel((1240, 1080)).unwrap();
         let mut devices = Devices::default();
         let touch = Contact::Touch(1);
-        let home = geometry.target((80.0, 52.0));
-        let overview = geometry.target((240.0, 52.0));
+        let home = geometry.target((240.0, 52.0));
+        let overview = geometry.target((80.0, 52.0));
         devices.press(touch, home);
         devices.press(Contact::Touch(2), overview);
         assert_eq!(devices.release(Contact::Touch(2)), None);

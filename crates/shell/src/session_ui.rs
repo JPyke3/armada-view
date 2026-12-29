@@ -98,12 +98,12 @@ pub(super) fn overview<'a>(
         Space::new(0, 0).into()
     };
     let footer = row![
-        hint(nav_button(Icon::Home, Action::Home, u), "Home", u),
         hint(
             nav_button(Icon::Overview, Action::ToggleOverview, u),
             "Overview",
             u
         ),
+        hint(nav_button(Icon::Home, Action::Home, u), "Home", u),
     ];
     container(column![
         container(carousel.width(Fill).height(CARD_HEIGHT * u))
