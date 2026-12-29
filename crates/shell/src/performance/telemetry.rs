@@ -64,13 +64,21 @@ pub(super) struct FrameTail {
     pub p99_ms: f32,
 }
 
-enum Source {
-    MangoHud,
+#[derive(Default)]
+struct SampleStamp {
+    end: u64,
+    row: String,
+    at: Option<Instant>,
+}
+
+enum Source<'a> {
+    MangoHud(&'a mut SampleStamp),
     Gamescope,
 }
 
 pub(super) struct Telemetry {
     log_dir: Option<PathBuf>,
+    samples: std::collections::HashMap<PathBuf, SampleStamp>,
     relay_dir: Option<PathBuf>,
     cpu: CpuWindow,
     sensors: Option<Sensors>,
@@ -79,6 +87,7 @@ pub(super) struct Telemetry {
 impl Default for Telemetry {
     fn default() -> Self {
         Self {
+            samples: Default::default(),
             log_dir: configured_dir("ARMADA_VIEW_MANGOHUD_LOG_DIR").or_else(|| {
                 let home = std::env::var_os("HOME")?;
                 Some(PathBuf::from(home).join(".local/share/armada-view/mangohud"))
@@ -108,7 +117,7 @@ impl Telemetry {
             .log_dir
             .as_deref()
             .zip(game)
-            .and_then(|(dir, game)| latest_log(dir, now, game))
+            .and_then(|(dir, game)| latest_log(dir, now, game, &mut self.samples))
             .unwrap_or_default();
         let pacing = self
             .relay_dir
@@ -139,8 +148,13 @@ impl Telemetry {
     }
 }
 
-fn latest_log(root: &Path, now: Instant, game: Game) -> Option<(Device, Option<Pacing>)> {
-    let (_, path) = fs::read_dir(root.join(game.id.to_string()))
+fn latest_log(
+    root: &Path,
+    now: Instant,
+    game: Game,
+    samples: &mut std::collections::HashMap<PathBuf, SampleStamp>,
+) -> Option<(Device, Option<Pacing>)> {
+    let mut logs: Vec<_> = fs::read_dir(root.join(game.id.to_string()))
         .ok()?
         .flatten()
         .filter_map(|entry| {
@@ -153,8 +167,20 @@ fn latest_log(root: &Path, now: Instant, game: Game) -> Option<(Device, Option<P
             let modified = metadata.modified().ok()?;
             metadata.is_file().then(|| (modified, entry.path()))
         })
-        .max()?;
-    read_current_log(&path, now, game, Source::MangoHud)
+        .collect();
+    samples.retain(|path, _| logs.iter().any(|(_, candidate)| candidate == path));
+    logs.sort_unstable_by(|a, b| b.cmp(a));
+    let mut fallback = None;
+    for (_, path) in logs {
+        let stamp = samples.entry(path.clone()).or_default();
+        if let Some(reading) = read_current_log(&path, now, game, Source::MangoHud(stamp)) {
+            if reading.1.is_some() {
+                return Some(reading);
+            }
+            fallback.get_or_insert(reading);
+        }
+    }
+    fallback
 }
 
 // The optional host publisher atomically replaces a regular file, with the same
@@ -231,7 +257,7 @@ fn read_current_log(
     path: &Path,
     now: Instant,
     game: Game,
-    source: Source,
+    source: Source<'_>,
 ) -> Option<(Device, Option<Pacing>)> {
     let file = File::open(path).ok()?;
     let metadata = file.metadata().ok()?;
@@ -256,7 +282,7 @@ fn read_log(
     now: Instant,
     latest_at: Instant,
     start: Instant,
-    source: Source,
+    mut source: Source<'_>,
 ) -> Option<(Device, Option<Pacing>)> {
     let mut head = Vec::new();
     (&mut file)
@@ -279,7 +305,7 @@ fn read_log(
     let mut tail = Vec::new();
     file.take(len - offset).read_to_end(&mut tail).ok()?;
     let tail = String::from_utf8_lossy(&tail);
-    let (lines, _) = tail.rsplit_once('\n')?;
+    let (lines, partial) = tail.rsplit_once('\n')?;
     let lines = if offset == header_end {
         lines
     } else {
@@ -290,6 +316,22 @@ fn read_log(
     if latest.split(',').count() != columns.len() {
         return None;
     }
+    let latest_at = match &mut source {
+        Source::MangoHud(stamp) => {
+            let end = len - partial.len() as u64;
+            if stamp.end != end || stamp.row != latest {
+                stamp.end = end;
+                stamp.row = latest.to_owned();
+                stamp.at = Some(latest_at);
+            }
+            let at = stamp.at?;
+            if now.saturating_duration_since(at) > LOG_TIMEOUT || at < start {
+                return None;
+            }
+            at
+        }
+        Source::Gamescope => latest_at,
+    };
     let value = |name: &str| field(&columns, latest, name);
     let frame_ms = frame_duration(value("frametime"));
     let fps = value("fps")
@@ -330,7 +372,7 @@ fn read_log(
             fps,
             frame_ms,
             limit: match source {
-                Source::MangoHud => None,
+                Source::MangoHud(_) => None,
                 Source::Gamescope => value("fps_limit")
                     .and_then(|s| s.parse().ok())
                     .filter(|fps| (1..=1000).contains(fps)),
@@ -488,8 +530,28 @@ mod tests {
             now,
             now,
             now - WINDOW,
-            Source::MangoHud,
+            Source::MangoHud(&mut SampleStamp::default()),
         )
+    }
+
+    #[test]
+    fn incomplete_writes_do_not_refresh_expired_frames() {
+        let mut stamp = SampleStamp::default();
+        let now = Instant::now();
+        let mut read = |csv: &str, at| {
+            read_log(
+                Cursor::new(csv),
+                csv.len() as u64,
+                at,
+                at,
+                now - WINDOW,
+                Source::MangoHud(&mut stamp),
+            )
+        };
+        assert!(read("fps,frametime\n60,16\n", now).is_some());
+        let later = now + LOG_TIMEOUT + Duration::from_secs(1);
+        assert!(read("fps,frametime\n60,16\n6", later).is_none());
+        assert!(read("fps,frametime\n60,16\n60,16\n", later).is_some());
     }
 
     #[test]
@@ -517,7 +579,7 @@ mod tests {
             now,
             now,
             now - Duration::from_secs(2),
-            Source::MangoHud,
+            Source::MangoHud(&mut SampleStamp::default()),
         )
         .unwrap();
         let pacing = pacing.unwrap();
@@ -559,6 +621,7 @@ mod tests {
         .unwrap();
         fs::write(&log, "fps,frametime,elapsed\n60,16.667,10000000\n").unwrap();
         let mut telemetry = Telemetry {
+            samples: Default::default(),
             log_dir: Some(log_dir),
             relay_dir: Some(relay_dir),
             cpu: CpuWindow::default(),
