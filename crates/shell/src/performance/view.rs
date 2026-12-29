@@ -3,6 +3,7 @@ mod chart;
 use super::battery::Status;
 use super::telemetry::{GpuMemory, Memory, Pacing, Processor};
 use super::{Performance, Section};
+use crate::icons::Icon;
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD};
 use crate::Message;
 use iced::alignment::Vertical;
@@ -99,8 +100,13 @@ fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
         Section::Battery,
     ] {
         let active = section == selected;
-        let icon = crate::navigation::icon(
-            section_icon(section),
+        let icon = crate::icons::icon(
+            match section {
+                Section::Frame => Icon::Performance,
+                Section::Compute => Icon::Cpu,
+                Section::Memory => Icon::Memory,
+                Section::Battery => Icon::BatteryMedium,
+            },
             if active { INK } else { MUTED },
             48.0 * scale,
         );
@@ -124,19 +130,6 @@ fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
         .padding(6.0 * scale)
         .style(move |_| surface(PANEL, 20.0 * scale))
         .into()
-}
-
-fn section_icon(section: Section) -> &'static str {
-    match section {
-        Section::Frame => r#"<path d="M1 14h5l3-9 4 16 4-9h6"/>"#,
-        Section::Compute => {
-            r#"<path d="M5 5h14v14H5zM9 1v4m6-4v4m-6 14v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4"/>"#
-        }
-        Section::Memory => {
-            r#"<path d="M1 5h22v14H1zM5 8v8m5-8v8m4-8v8m5-8v8M5 19v3m5-3v3m4-3v3m5-3v3"/>"#
-        }
-        Section::Battery => r#"<path d="M1 6h19v12H1zM23 9v6M5 9v6m4-6v6m4-6v6"/>"#,
-    }
 }
 
 fn frame(pacing: &Pacing, scale: f32) -> Element<'_, Message> {

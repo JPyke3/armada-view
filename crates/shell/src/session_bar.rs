@@ -217,25 +217,26 @@ impl Geometry {
     }
 
     fn paint(&self, canvas: &mut [u8]) {
-        let scale = f64::from(self.target_width) / 160.0;
-        for (i, pixel) in canvas.chunks_exact_mut(4).enumerate() {
-            let px = (i % self.width() as usize) as i32;
-            let x = (f64::from(px % self.target_width) + 0.5 - f64::from(self.target_width) / 2.0)
-                .abs();
-            let y = (i / self.width() as usize) as f64 + 0.5 - f64::from(self.height) / 2.0;
-            let edge = if px < self.target_width {
-                x.hypot(y) - 17.5 * scale
-            } else {
-                // Distance to the inside of a rounded square with a 5 px corner radius.
-                let dx = x - 12.5 * scale;
-                let dy = y.abs() - 12.5 * scale;
-                dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - 5.0 * scale
-            };
-            let coverage = (2.3 * scale + 0.5 - edge.abs()).clamp(0.0, 1.0);
-            // Light icons over a 40% dark tint, stored as premultiplied ARGB8888.
-            let ink = (7.0 + coverage * 231.0).round() as u32;
-            let alpha = (102.0 + coverage * 153.0).round() as u32;
-            pixel.copy_from_slice(&((alpha << 24) | (ink * 0x010101)).to_le_bytes());
+        use crate::icons::Icon;
+        use resvg::{tiny_skia, usvg};
+
+        // Grayscale makes the premultiplied RGBA pixels valid Wayland ARGB8888.
+        let mut bar =
+            tiny_skia::PixmapMut::from_bytes(canvas, self.width() as u32, self.height as u32)
+                .unwrap();
+        bar.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 102));
+        let side = self.target_width as f32 * 48.0 / 160.0;
+        for (index, icon) in [Icon::Home, Icon::Overview].into_iter().enumerate() {
+            let svg = icon.svg(crate::style::INK);
+            let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+            let x = (index as f32 + 0.5) * self.target_width as f32 - side / 2.0;
+            let y = (self.height as f32 - side) / 2.0;
+            let transform = tiny_skia::Transform::from_scale(
+                side / tree.size().width(),
+                side / tree.size().height(),
+            )
+            .post_translate(x, y);
+            resvg::render(&tree, transform, &mut bar);
         }
     }
 }
@@ -591,6 +592,29 @@ delegate_noop!(Client: ignore wl_shm::WlShm);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_has_three_bars_and_overview_has_a_hollow_square() {
+        for panel in [(1240, 1080), (1280, 960), (1024, 768), (960, 720)] {
+            let geometry = Geometry::for_panel(panel).unwrap();
+            let mut pixels = vec![0; (geometry.width() * geometry.height * 4) as usize];
+            geometry.paint(&mut pixels);
+            for (x, strokes) in [
+                (geometry.target_width / 2, 3),
+                (geometry.target_width * 3 / 2, 2),
+            ] {
+                let column: Vec<_> = pixels
+                    .chunks_exact(geometry.width() as usize * 4)
+                    .map(|row| row[x as usize * 4] > 128)
+                    .collect();
+                assert_eq!(
+                    column.windows(2).filter(|pair| !pair[0] && pair[1]).count(),
+                    strokes,
+                    "{panel:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn corner_hit_targets_exclude_the_rest_of_the_app() {

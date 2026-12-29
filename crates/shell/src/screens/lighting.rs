@@ -23,8 +23,6 @@ pub enum Channel {
     Maximum,
 }
 
-const POWER: &str = "M12 2v10 M6 5a9 9 0 1 0 12 0";
-
 impl Lighting {
     pub(super) fn parse(value: Value) -> Result<Self, String> {
         let mut lighting: Self = serde_json::from_value(value)
@@ -176,7 +174,7 @@ pub(super) fn view(settings: &SettingsUi) -> ui::Ui<'_> {
         Space::with_width(Fill),
         button(
             container(ui::icon_ink(
-                POWER,
+                ui::Icon::Power,
                 40,
                 if state.enabled { ui::BACK } else { INK }
             ))

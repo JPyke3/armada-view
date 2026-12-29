@@ -1,6 +1,7 @@
 pub(super) mod launch;
 mod touch;
 
+use crate::icons::{self, Icon};
 use crate::scroll;
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
 use crate::{inside_flatpak, Message};
@@ -173,7 +174,7 @@ impl Apps {
                     row![
                         text(self.category.label()).size(32),
                         Space::with_width(Fill),
-                        symbol(CHEVRON, INK, 34),
+                        icons::icon(Icon::Down, INK, 34.0),
                     ]
                     .height(Fill)
                     .align_y(Vertical::Center),
@@ -259,7 +260,7 @@ impl Apps {
         let title = row![
             text("Choose a category").size(44).font(SEMIBOLD).color(INK),
             Space::with_width(Fill),
-            button(container(symbol(CLOSE, MUTED, 38)).center(Fill))
+            button(container(icons::icon(Icon::Close, MUTED, 38.0)).center(Fill))
                 .width(80)
                 .height(80)
                 .padding(0)
@@ -576,7 +577,7 @@ fn catalog_icon(icon: Option<&image::Handle>) -> Element<'static, Message> {
             .width(ICON_SIZE)
             .height(ICON_SIZE)
             .into(),
-        None => symbol(APPLICATION, MUTED, ICON_SIZE),
+        None => icons::icon(Icon::Window, MUTED, f32::from(ICON_SIZE)),
     }
 }
 
@@ -616,7 +617,7 @@ fn empty_catalog() -> Element<'static, Message> {
     };
     container(
         column![
-            symbol(GRID_SYMBOL, MUTED, 60),
+            icons::icon(Icon::Apps, MUTED, 60.0),
             text(title).size(54).font(SEMIBOLD).color(INK),
             text(detail).size(36).color(MUTED),
         ]
@@ -721,16 +722,6 @@ fn app_count(count: usize) -> String {
         format!("{count} apps")
     }
 }
-
-fn symbol(path: &str, ink: Color, size: u16) -> Element<'static, Message> {
-    crate::navigation::icon(path, ink, f32::from(size))
-}
-
-const CHEVRON: &str = r#"<path d="m5 9 7 7 7-7"/>"#;
-const CLOSE: &str = r#"<path d="m6 6 12 12M18 6 6 18"/>"#;
-const APPLICATION: &str =
-    r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18m-14-2h1"/>"#;
-const GRID_SYMBOL: &str = r#"<path d="M2 2h8v8H2zm12 0h8v8h-8zM2 14h8v8H2zm12 0h8v8h-8z"/>"#;
 
 #[test]
 fn grid_icons_keep_aspect_ratio_and_translucent_edges() {

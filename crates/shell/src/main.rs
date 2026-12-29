@@ -55,6 +55,10 @@ fn main() -> iced::Result {
         println!("Armada View {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if std::env::args_os().nth(1).as_deref() == Some("--icon-license".as_ref()) {
+        print!("{}", include_str!("../assets/lucide/LICENSE"));
+        return Ok(());
+    }
     let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
     let desktop_scale = if windowed { 0.5 } else { 1.0 };
     let fallback_size = Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT);

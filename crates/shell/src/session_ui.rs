@@ -1,3 +1,4 @@
+use crate::icons::{self, Icon};
 use crate::style::{
     FIELD as OVERVIEW_BG, GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL as TITLE_BAR, SELECTED as CHIP,
     SHEET,
@@ -28,11 +29,6 @@ pub(super) enum Action {
     ToggleOverview,
 }
 
-const CLOSE: &str = r#"<path d="m7 7 10 10M17 7 7 17"/>"#;
-const PREVIOUS: &str = r#"<path d="m14 5-7 7 7 7"/>"#;
-const NEXT: &str = r#"<path d="m10 5 7 7-7 7"/>"#;
-const HOME: &str = r#"<circle cx="12" cy="12" r="8.75" stroke-width="2.3"/>"#;
-const OVERVIEW: &str = r##"<rect x="3.25" y="3.25" width="17.5" height="17.5" rx="2.5" fill="#f5f5f5" stroke-width="2.3"/>"##;
 const CARD_WIDTH: f32 = 476.0;
 const CARD_HEIGHT: f32 = 372.0;
 const DOCK_TARGET: f32 = 64.0;
@@ -65,7 +61,7 @@ pub(super) fn overview<'a>(
             ));
             let left = direction < 0;
             let arrow = push(
-                navigation::icon(if left { PREVIOUS } else { NEXT }, INK, 32.0 * u),
+                icons::icon(if left { Icon::Left } else { Icon::Right }, INK, 32.0 * u),
                 Action::Browse(direction),
                 Some(CHIP),
                 16.0 * u,
@@ -102,9 +98,9 @@ pub(super) fn overview<'a>(
         Space::new(0, 0).into()
     };
     let footer = row![
-        hint(nav_button(HOME, Action::Home, u), "Home", u),
+        hint(nav_button(Icon::Home, Action::Home, u), "Home", u),
         hint(
-            nav_button(OVERVIEW, Action::ToggleOverview, u),
+            nav_button(Icon::Overview, Action::ToggleOverview, u),
             "Overview",
             u
         ),
@@ -213,7 +209,7 @@ fn session_card<'a>(card: Card<'a>, active: bool, u: f32) -> Element<'a, Message
     if active {
         title = title.push(hint(
             push(
-                navigation::icon(CLOSE, MUTED, 24.0 * u),
+                icons::icon(Icon::Close, MUTED, 24.0 * u),
                 Action::Close(id),
                 None,
                 12.0 * u,
@@ -253,15 +249,10 @@ fn icon_box<'a>(icon: Element<'a, Message>, extent: f32) -> Element<'a, Message>
     container(icon).center(extent).into()
 }
 
-fn nav_button<'a>(path: &str, action: Action, u: f32) -> Button<'a, Message> {
-    push(
-        navigation::icon(path, INK, 24.0 * u),
-        action,
-        None,
-        14.0 * u,
-    )
-    .width(80.0 * u)
-    .height(52.0 * u)
+fn nav_button<'a>(symbol: Icon, action: Action, u: f32) -> Button<'a, Message> {
+    push(icons::icon(symbol, INK, 24.0 * u), action, None, 14.0 * u)
+        .width(80.0 * u)
+        .height(52.0 * u)
 }
 
 fn hint<'a>(control: Button<'a, Message>, label: &'static str, u: f32) -> Element<'a, Message> {

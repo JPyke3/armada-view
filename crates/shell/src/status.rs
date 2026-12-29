@@ -1,3 +1,4 @@
+use crate::icons::Icon;
 use crate::{navigation, style, Message};
 use iced::alignment::Vertical;
 use iced::widget::{container, row, text, Space};
@@ -33,10 +34,7 @@ impl Status {
 
     pub fn view(&self, size: Size) -> Element<'_, Message> {
         let scale = navigation::scale(size);
-        let mark = crate::icons::icon(
-            include_bytes!("../assets/armada-mark-white.svg"),
-            64.0 * scale,
-        );
+        let mark = crate::icons::icon(Icon::Armada, style::INK, 64.0 * scale);
         let mut readings = row![mark, Space::with_width(Fill)]
             .spacing(18.0 * scale)
             .align_y(Vertical::Center);
@@ -50,17 +48,19 @@ impl Status {
                         .style(|_| container::Style::from(style::MUTED)),
                 );
             }
-            let level = f32::from(charge) * 0.14;
-            let battery = format!(
-                r##"<rect x="1" y="7" width="19" height="10" rx="2"/><path d="M23 10v4"/><rect x="3.5" y="9.5" width="{level}" height="5" rx="0.8" fill="#f5f5f5" stroke="none"/>"##
-            );
+            let battery = match charge {
+                0..=5 => Icon::Battery,
+                6..=33 => Icon::BatteryLow,
+                34..=66 => Icon::BatteryMedium,
+                _ => Icon::BatteryFull,
+            };
             readings = readings
                 .push(
                     text(format!("{charge}%"))
                         .size(31.0 * scale)
                         .color(style::INK),
                 )
-                .push(navigation::icon(&battery, style::INK, 48.0 * scale));
+                .push(crate::icons::icon(battery, style::INK, 48.0 * scale));
         }
         container(readings)
             .width(Fill)

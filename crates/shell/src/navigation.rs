@@ -1,6 +1,7 @@
 mod touch;
 pub(super) use touch::single_contact;
 
+use crate::icons::{icon, Icon};
 use crate::motion;
 use crate::style::{ACCENT, GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD, SHEET};
 use iced::alignment::{Horizontal, Vertical};
@@ -100,7 +101,11 @@ impl Navigation {
         let sheet_open = sheet.is_some();
         let corner = button(
             container(icon(
-                if sheet.is_some() { CLOSE } else { SETTINGS },
+                if sheet.is_some() {
+                    Icon::Close
+                } else {
+                    Icon::Sliders
+                },
                 INK,
                 54.0 * scale,
             ))
@@ -133,7 +138,7 @@ impl Navigation {
         if let Some(sheet) = sheet {
             let inset = INSET * scale;
             let switches: Element<'_, Message> = match footer {
-                Footer::Back => button(container(icon(BACK, INK, 52.0 * scale)).center(Fill))
+                Footer::Back => button(container(icon(Icon::Back, INK, 52.0 * scale)).center(Fill))
                     .on_press(on_action(Action::Back))
                     .width(112.0 * scale)
                     .height(112.0 * scale)
@@ -210,10 +215,10 @@ const CORNER: f32 = 128.0;
 const INSET: f32 = 56.0;
 const TAB_HEIGHT: f32 = 120.0;
 const TAB_GAP: f32 = 12.0;
-const TABS: [(Screen, &str); 3] = [
-    (Screen::Apps, APPS),
-    (Screen::Performance, PULSE),
-    (Screen::Settings, SETTINGS),
+const TABS: [(Screen, Icon); 3] = [
+    (Screen::Apps, Icon::Apps),
+    (Screen::Performance, Icon::Performance),
+    (Screen::Settings, Icon::Settings),
 ];
 
 fn tabs<'a, Message: Clone + 'a>(
@@ -268,20 +273,6 @@ fn button_style(status: button::Status, background: Option<Color>) -> button::St
         ..button::Style::default()
     }
 }
-
-pub fn icon<'a, Message: 'a>(shape: &str, ink: Color, size: f32) -> Element<'a, Message> {
-    let [r, g, b, _] = ink.into_rgba8();
-    let data = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">{shape}</svg>"##
-    );
-    crate::icons::icon(data.as_bytes(), size)
-}
-
-const APPS: &str = r#"<path d="M3 3h6v6H3zm12 0h6v6h-6zM3 15h6v6H3zm12 0h6v6h-6z"/>"#;
-const PULSE: &str = r#"<path d="M2 13h5l3-8 4 14 3-6h5"/>"#;
-const SETTINGS: &str = r#"<path d="M3 7h5m5 0h8M3 17h9m5 0h4M8 4.5h5v5H8zm4 10h5v5h-5z"/>"#;
-const CLOSE: &str = r#"<path d="m6 6 12 12M18 6 6 18"/>"#;
-const BACK: &str = r#"<path d="m12 4-8 8 8 8M4 12h16"/>"#;
 
 #[test]
 fn close_icon_is_inside_its_touch_target_on_each_panel() {

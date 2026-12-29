@@ -42,13 +42,38 @@ pub enum Group {
 }
 
 impl Group {
-    const ALL: [(Self, &str, &str, &str); 6] = [
-        (Self::Game, "Game profiles", "Compatibility & launch", "M2 4h7l3 3h10v14H2z M6 11h12 M6 16h8"),
-        (Self::Power, "Power profiles", "CPU & GPU limits", "M13 2 4 14h7l-1 8L21 10h-8z"),
-        (Self::Cooling, "Cooling", "Fan curves & response", "M12 12C3 9 6 1 12 2c5 1 5 6 0 10Zm0 0c8-6 13 1 9 6-4 3-8 0-9-6Zm0 0c1 9-7 12-10 7-2-5 4-7 10-7Z"),
-        (Self::Input, "Input & lights", "Controller, gyro & RGB", "M5 7h14c2 0 3 3 4 8s-2 6-5 2l-2-2H8l-2 2c-4 4-6 2-5-2s2-8 4-8Z M7 9v5 M4.5 11.5h5 M17 10v.1 M20 12v.1"),
-        (Self::Displays, "Displays", "Brightness & refresh", "M2 3h20v13H2z M5 19h14v3H5z"),
-        (Self::System, "System", "Sleep, sharing & device", "M2 7h6 M12 7h10 M8 4h4v6H8z M2 17h11 M17 17h5 M13 14h4v6h-4z"),
+    const ALL: [(Self, &str, &str, Icon); 6] = [
+        (
+            Self::Game,
+            "Game profiles",
+            "Compatibility & launch",
+            Icon::GameProfiles,
+        ),
+        (
+            Self::Power,
+            "Power profiles",
+            "CPU & GPU limits",
+            Icon::PowerProfiles,
+        ),
+        (Self::Cooling, "Cooling", "Fan curves & response", Icon::Fan),
+        (
+            Self::Input,
+            "Input & lights",
+            "Controller, gyro & RGB",
+            Icon::Gamepad,
+        ),
+        (
+            Self::Displays,
+            "Displays",
+            "Brightness & refresh",
+            Icon::Display,
+        ),
+        (
+            Self::System,
+            "System",
+            "Sleep, sharing & device",
+            Icon::Sliders,
+        ),
     ];
 
     fn title(self) -> &'static str {
