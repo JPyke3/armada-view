@@ -147,10 +147,12 @@ pub fn focus_changes() -> impl iced::futures::Stream<Item = Option<Focus>> {
     iced::stream::channel(1, |mut output| async move {
         let path = std::env::var_os("ARMADA_VIEW_STEAM_FOCUS")
             .unwrap_or_else(|| "/run/armada/view/focus".into());
-        let mut previous = None;
+        let mut previous: Option<Focus> = None;
         loop {
             let focus = read_focus(Path::new(&path));
-            if focus != previous {
+            let left_library = matches!((&focus, &previous), (Some(now), Some(last))
+                if now.appid == 0 && now.account == last.account);
+            if !left_library && focus != previous {
                 if output.send(focus.clone()).await.is_err() {
                     return;
                 }

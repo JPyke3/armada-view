@@ -903,29 +903,29 @@ fn hero_art<'a>(
             .color(style::INK)
             .into(),
     };
-    let caption = container(
+    let caption = if playing {
         column![
-            text(if playing {
-                "N O W   P L A Y I N G"
-            } else {
-                "S T E A M   L I B R A R Y"
-            })
-            .size(24.0 * scale)
-            .font(style::SEMIBOLD)
-            .color(Color {
-                a: tag_opacity,
-                ..style::INK
-            }),
+            text("N O W   P L A Y I N G")
+                .size(24.0 * scale)
+                .font(style::SEMIBOLD)
+                .color(Color {
+                    a: tag_opacity,
+                    ..style::INK
+                }),
             title,
         ]
-        .spacing(28.0 * scale),
-    )
-    .width(Fill)
-    .height(Fill)
-    .padding(hero_padding(scale))
-    .align_y(Vertical::Bottom)
-    .align_x(Horizontal::Left)
-    .style(scrim_style);
+        .spacing(28.0 * scale)
+        .into()
+    } else {
+        title
+    };
+    let caption = container(caption)
+        .width(Fill)
+        .height(Fill)
+        .padding(hero_padding(scale))
+        .align_y(Vertical::Bottom)
+        .align_x(Horizontal::Left)
+        .style(scrim_style);
     stack![picture, caption].width(Fill).height(Fill).into()
 }
 

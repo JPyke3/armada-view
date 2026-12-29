@@ -490,13 +490,19 @@ fn drive_steam_focus(stamp: &Instance, evidence: &Path) -> Result<(), String> {
         expect_title(display, "Armada View - 440 no art")?;
         Ok(())
     })?;
-    write_atomic(&focus, r#"{"appid":0}"#)?;
+    write_atomic(&focus, r#"{"appid":0,"account":78}"#)?;
     write_atomic(&registry, r#""RunningAppID" "0""#)?;
+    while_focused(&focus, || {
+        expect_title(display, "Armada View - 4294967295 no art").map(drop)
+    })?;
+    write_atomic(&focus, r#"{"appid":0,"account":79}"#)?;
     while_focused(&focus, || {
         expect_title(display, "Armada View - No game").map(drop)
     })?;
     expect_title(display, "Armada View - 620 no art")?;
-    println!("steam-focus ok (grid, running game, clear and stale fallback)");
+    println!(
+        "steam-focus ok (grid, running game, last selection, account change and stale fallback)"
+    );
     Ok(())
 }
 

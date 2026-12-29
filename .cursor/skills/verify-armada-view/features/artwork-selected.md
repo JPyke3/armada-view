@@ -10,7 +10,7 @@ The Game screen shows the hero and cached logo for the running game or the Steam
 
 ## How to get to it (user POV)
 
-- Move focus between library tiles without opening a details page. Stop on a game. Its artwork has the `STEAM LIBRARY` caption when no game is running.
+- Move focus between library tiles without opening a details page. Open the Steam Store. The last highlighted game stays on the lower screen without a library caption.
 - Start a game. The running game's artwork takes precedence and has the `NOW PLAYING` caption.
 
 ## Driving it with cargo xtask
@@ -25,7 +25,7 @@ Preconditions:
 - **Select Dota 2.** Run `cargo xtask drive artwork-selected`. The drive writes the selection and the hero. The title becomes `Armada View - 570`. The drive then adds a fixture logo to the cache.
 - **Proof.** In `target/verify-evidence/artwork-selected/`, check that `selected-without-logo.png` shows the hero and `Dota 2`. In `selected.png`, the fixture logo replaces the name. Both frames should say `NOW PLAYING`. The drive reuses `Armada View - 570` for both title files, so only the images show the change.
 
-- **Follow the library highlight.** Run `cargo xtask verify --feature steam-focus` separately. Check the `steam-focus ok` result and the shortcut image in `target/verify-evidence/steam-focus/`. The drive changes tiles rapidly, switches accounts, starts and stops a game, then lets the highlight expire.
+- **Follow the library highlight.** Run `cargo xtask verify --feature steam-focus` separately. Check the `steam-focus ok` result and the shortcut image in `target/verify-evidence/steam-focus/`. The drive changes tiles rapidly, switches accounts, starts and stops a game, checks that the last selection returns, then switches accounts and lets the highlight expire.
 
 ## Gotchas
 
