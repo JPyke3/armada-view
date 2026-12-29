@@ -102,20 +102,18 @@ impl BottomDisplay {
     }
 }
 
-pub(crate) fn app_scale(logical: iced::Size) -> u32 {
-    (logical.width / 620.0)
-        .min(logical.height / 540.0)
-        .floor()
-        .max(1.0) as u32
+pub(crate) fn app_scale(logical: iced::Size) -> f32 {
+    (2.0 * crate::navigation::scale(logical)).max(1.0)
 }
 
-pub(crate) fn spawn(id: &str, wayland: &Path, session: &str, scale: u32) -> Result<Child, Failure> {
+pub(crate) fn spawn(id: &str, wayland: &Path, session: &str, scale: f32) -> Result<Child, Failure> {
     let locales = locales();
     let entry = entries(&locales)
         .find(|entry| entry.id() == id)
         .filter(shown_in_plasma)
         .ok_or(Failure::Entry)?;
     let launch = launch_args(&entry, &locales).ok_or(Failure::Unsupported)?;
+    let gtk_scale = scale.round().to_string();
     let scale = scale.to_string();
     let mut command = Command::new("/usr/bin/dbus-run-session");
     command.arg("--dbus-daemon=/usr/bin/dbus-daemon").arg("--");
@@ -135,7 +133,7 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str, scale: u32) -> Resu
         .env("QT_QPA_PLATFORMTHEME", "KDE")
         .env("QT_SCALE_FACTOR", &scale)
         .env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
-        .env("GDK_SCALE", &scale)
+        .env("GDK_SCALE", gtk_scale)
         .env("GDK_BACKEND", "wayland")
         .env("QT_QPA_PLATFORM", "wayland")
         .env("MOZ_ENABLE_WAYLAND", "1")
@@ -455,9 +453,16 @@ mod tests {
 
     #[test]
     fn app_scale_uses_the_logical_panel_once() {
-        assert_eq!(app_scale(iced::Size::new(1240.0, 1080.0)), 2);
-        assert_eq!(app_scale(iced::Size::new(620.0, 540.0)), 1);
-        assert_eq!(app_scale(iced::Size::new(960.0, 720.0)), 1);
+        for (width, height) in [
+            (1240, 1080),
+            (1280, 960),
+            (1024, 768),
+            (960, 720),
+            (620, 540),
+        ] {
+            let panel = iced::Size::new(width as f32, height as f32);
+            assert!((panel.height / app_scale(panel) - 540.0).abs() < 0.01);
+        }
     }
 
     #[test]

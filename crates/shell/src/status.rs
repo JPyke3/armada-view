@@ -1,6 +1,6 @@
 use crate::{navigation, style, Message};
 use iced::alignment::Vertical;
-use iced::widget::{container, row, svg, text, Space};
+use iced::widget::{container, row, text, Space};
 use iced::{Element, Fill, Size};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -33,11 +33,10 @@ impl Status {
 
     pub fn view(&self, size: Size) -> Element<'_, Message> {
         let scale = navigation::scale(size);
-        let mark = svg(svg::Handle::from_memory(
-            include_bytes!("../assets/armada-mark-white.svg").as_slice(),
-        ))
-        .width(64.0 * scale)
-        .height(64.0 * scale);
+        let mark = crate::icons::icon(
+            include_bytes!("../assets/armada-mark-white.svg"),
+            64.0 * scale,
+        );
         let mut readings = row![mark, Space::with_width(Fill)]
             .spacing(18.0 * scale)
             .align_y(Vertical::Center);

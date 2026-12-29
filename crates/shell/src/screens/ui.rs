@@ -1,6 +1,6 @@
 use super::{Action, Message, ACCENT, INK, MUTED, OUTLINE, PANEL, SEMIBOLD};
 use iced::alignment::Vertical;
-use iced::widget::{button, column, container, horizontal_rule, row, rule, svg, text, Space};
+use iced::widget::{button, column, container, horizontal_rule, row, rule, text, Space};
 use iced::{border, color, Color, Element, Fill, Theme};
 
 pub(super) use crate::style::{PANEL as TILE, SHEET as BACK};
@@ -125,14 +125,7 @@ pub(super) fn icon(path: &str, size: u16) -> Ui<'static> {
 }
 
 pub(super) fn icon_ink(path: &str, size: u16, ink: Color) -> Ui<'static> {
-    let data = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
-    );
-    svg(svg::Handle::from_memory(data.into_bytes()))
-        .width(size)
-        .height(size)
-        .style(move |_, _| svg::Style { color: Some(ink) })
-        .into()
+    crate::navigation::icon(&format!(r#"<path d="{path}"/>"#), ink, f32::from(size))
 }
 
 pub(super) fn divider<'a>() -> Ui<'a> {

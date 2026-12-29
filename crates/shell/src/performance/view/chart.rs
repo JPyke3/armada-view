@@ -27,7 +27,7 @@ pub(super) fn chart(pacing: &Pacing, scale: f32) -> Element<'_, Message> {
     };
     let max = (peak / 20.0).ceil().max(2.0) * 20.0;
     let label = |ms: f32| {
-        copy(format!("{ms:.1} ms"), 27.0, MUTED, scale)
+        container(copy(format!("{ms:.1} ms"), 27.0, MUTED, scale))
             .width(152.0 * scale)
             .height(46.0 * scale)
             .align_x(Horizontal::Right)

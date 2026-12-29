@@ -2,6 +2,7 @@
 
 mod apps;
 mod display;
+mod icons;
 mod idle;
 mod logo;
 mod motion;

@@ -638,7 +638,11 @@ pub(super) fn graph(settings: &SettingsUi) -> ui::Ui<'_> {
         if tick != "100%" {
             ticks = ticks.push(Space::with_height(Fill));
         }
-        ticks = ticks.push(ui::note(tick).width(Fill).align_x(Horizontal::Right));
+        ticks = ticks.push(
+            container(ui::note(tick))
+                .width(Fill)
+                .align_x(Horizontal::Right),
+        );
     }
     let mut temperatures = row![Space::with_width(70)].width(Fill);
     for tick in ["0°", "20°", "40°", "60°", "80°", "100°", "120°"] {

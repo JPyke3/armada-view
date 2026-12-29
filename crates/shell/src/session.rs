@@ -134,7 +134,7 @@ struct Starting {
 type CloseQueue = VecDeque<(u64, Toplevel)>;
 
 struct Worker {
-    app_scale: u32,
+    app_scale: f32,
     wm: Connection,
     bar: Bar,
     events: Sender<Event>,

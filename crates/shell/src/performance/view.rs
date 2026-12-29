@@ -5,10 +5,9 @@ use super::telemetry::{GpuMemory, Memory, Pacing, Processor};
 use super::{Performance, Section};
 use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD};
 use crate::Message;
-use iced::alignment::{Horizontal, Vertical};
+use iced::alignment::Vertical;
 use iced::widget::{
-    button, column, container, horizontal_rule, progress_bar, row, rule, svg, text, Column, Space,
-    Text,
+    button, column, container, horizontal_rule, progress_bar, row, rule, text, Column, Space, Text,
 };
 use iced::{border, color, Color, Element, Fill, Size};
 use std::borrow::Cow;
@@ -24,7 +23,7 @@ pub fn performance<'a>(
     size: Size,
     game_name: Option<&'a str>,
 ) -> Element<'a, Message> {
-    let scale = (size.width / 1240.0).min(size.height / 1080.0);
+    let scale = crate::navigation::scale(size);
     let game = match (game_name, state.game) {
         (Some(name), _) => short_name(name),
         (None, Some(game)) => Cow::Owned(format!("Game {}", game.id)),
@@ -33,7 +32,7 @@ pub fn performance<'a>(
     let heading = row![
         value("Performance", 52.0, INK, scale),
         Space::with_width(Fill),
-        copy(game, 32.0, MUTED, scale).align_x(Horizontal::Right),
+        copy(game, 32.0, MUTED, scale),
     ]
     .spacing(24.0 * scale)
     .height(64.0 * scale)
@@ -100,9 +99,11 @@ fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
         Section::Battery,
     ] {
         let active = section == selected;
-        let icon = svg(svg::Handle::from_memory(section_icon(section, active)))
-            .width(48.0 * scale)
-            .height(48.0 * scale);
+        let icon = crate::navigation::icon(
+            section_icon(section),
+            if active { INK } else { MUTED },
+            48.0 * scale,
+        );
         let tab = button(container(icon).center(Fill))
             .on_press(Message::Performance(section))
             .padding(0)
@@ -125,15 +126,17 @@ fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
         .into()
 }
 
-fn section_icon(section: Section, active: bool) -> Vec<u8> {
-    let path = match section {
-        Section::Frame => "M1 14h5l3-9 4 16 4-9h6",
-        Section::Compute => "M5 5h14v14H5zM9 1v4m6-4v4m-6 14v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4",
-        Section::Memory => "M1 5h22v14H1zM5 8v8m5-8v8m4-8v8m5-8v8M5 19v3m5-3v3m4-3v3m5-3v3",
-        Section::Battery => "M1 6h19v12H1zM23 9v6M5 9v6m4-6v6m4-6v6",
-    };
-    let ink = if active { "#f5f5f5" } else { "#b9b9bd" };
-    format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" stroke="{ink}" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>"#).into_bytes()
+fn section_icon(section: Section) -> &'static str {
+    match section {
+        Section::Frame => r#"<path d="M1 14h5l3-9 4 16 4-9h6"/>"#,
+        Section::Compute => {
+            r#"<path d="M5 5h14v14H5zM9 1v4m6-4v4m-6 14v4m6-4v4M1 9h4m-4 6h4m14-6h4m-4 6h4"/>"#
+        }
+        Section::Memory => {
+            r#"<path d="M1 5h22v14H1zM5 8v8m5-8v8m4-8v8m5-8v8M5 19v3m5-3v3m4-3v3m5-3v3"/>"#
+        }
+        Section::Battery => r#"<path d="M1 6h19v12H1zM23 9v6M5 9v6m4-6v6m4-6v6"/>"#,
+    }
 }
 
 fn frame(pacing: &Pacing, scale: f32) -> Element<'_, Message> {

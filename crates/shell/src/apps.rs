@@ -7,7 +7,7 @@ use crate::{inside_flatpak, Message};
 use freedesktop_desktop_entry::{default_paths, DesktopEntry, Iter};
 use iced::alignment::{Horizontal, Vertical};
 use iced::widget::{
-    button, column, container, image, row, scrollable, stack, svg, text, Column, Row, Space,
+    button, column, container, image, row, scrollable, stack, text, Column, Row, Space,
 };
 use iced::{border, Background, Color, ContentFit, Element, Fill, Task};
 use std::cell::Cell;
@@ -392,30 +392,7 @@ fn app_icon(path: PathBuf) -> Option<image::Handle> {
 }
 
 fn svg_icon(bytes: &[u8]) -> Option<image::Handle> {
-    use resvg::{tiny_skia, usvg};
-
-    let tree = usvg::Tree::from_data(bytes, &usvg::Options::default()).ok()?;
-    let size = tree.size();
-    let side = f32::from(ICON_SIZE);
-    let scale = side / size.width().max(size.height());
-    let size = size
-        .scale_to(tiny_skia::Size::from_wh(side, side)?)
-        .to_int_size();
-    let mut pixels = tiny_skia::Pixmap::new(size.width(), size.height())?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixels.as_mut(),
-    );
-    let rgba: Vec<u8> = pixels
-        .pixels()
-        .iter()
-        .flat_map(|pixel| {
-            let p = pixel.demultiply();
-            [p.red(), p.green(), p.blue(), p.alpha()]
-        })
-        .collect();
-    Some(image::Handle::from_rgba(size.width(), size.height(), rgba))
+    crate::icons::rasterize(bytes, f32::from(ICON_SIZE))
 }
 
 fn installed() -> Vec<AppTile> {
@@ -746,14 +723,7 @@ fn app_count(count: usize) -> String {
 }
 
 fn symbol(path: &str, ink: Color, size: u16) -> Element<'static, Message> {
-    let [r, g, b, _] = ink.into_rgba8();
-    let markup = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#{r:02x}{g:02x}{b:02x}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">{path}</svg>"##
-    );
-    svg(svg::Handle::from_memory(markup.into_bytes()))
-        .width(size)
-        .height(size)
-        .into()
+    crate::navigation::icon(path, ink, f32::from(size))
 }
 
 const CHEVRON: &str = r#"<path d="m5 9 7 7 7-7"/>"#;

@@ -1,6 +1,6 @@
 use super::{ui, Action, Message, ACCENT, INK, OUTLINE};
 use iced::advanced::widget::{tree, Tree};
-use iced::advanced::{layout, mouse, renderer, svg, Clipboard, Layout, Shell, Widget};
+use iced::advanced::{layout, mouse, renderer, Clipboard, Layout, Shell, Widget};
 use iced::gradient::Linear;
 use iced::keyboard::{self, key::Named, Key};
 use iced::{
@@ -380,7 +380,9 @@ impl Widget<Message, Theme, Renderer> for Drag<'_> {
 }
 
 fn draw_graph(graph: &Graph<'_>, renderer: &mut Renderer, plot: Rectangle) {
-    use std::fmt::Write;
+    use iced::advanced::graphics::geometry::Renderer as _;
+    use iced::advanced::Renderer as _;
+    use iced::widget::canvas::{Frame, Path, Stroke};
     for i in 0..=4 {
         quad(
             renderer,
@@ -395,33 +397,20 @@ fn draw_graph(graph: &Graph<'_>, renderer: &mut Renderer, plot: Rectangle) {
     let local = Rectangle::new(Point::new(4.0, 4.0), plot.size());
     let width = (plot.width + 8.0).ceil();
     let height = (plot.height + 8.0).ceil();
-    let mut polyline = String::new();
-    let caps = graph.points.first().zip(graph.points.last());
-    for point in caps
-        .into_iter()
-        .map(|(first, _)| (0, first.1))
-        .chain(graph.points.iter().copied())
-        .chain(caps.into_iter().map(|(_, last)| (120, last.1)))
-    {
-        let point = position(local, point);
-        let _ = write!(polyline, "{:.2},{:.2} ", point.x, point.y);
+    if let Some((first, last)) = graph.points.first().zip(graph.points.last()) {
+        let path = Path::new(|path| {
+            path.move_to(position(local, (0, first.1)));
+            for &point in graph.points {
+                path.line_to(position(local, point));
+            }
+            path.line_to(position(local, (120, last.1)));
+        });
+        let mut frame = Frame::new(renderer, Size::new(width, height));
+        frame.stroke(&path, Stroke::default().with_width(4.0).with_color(INK));
+        renderer.with_translation(iced::Vector::new(plot.x - 4.0, plot.y - 4.0), |renderer| {
+            renderer.draw_geometry(frame.into_geometry());
+        });
     }
-    let data = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}"><polyline points="{polyline}" fill="none" stroke="#f5f5f5" stroke-width="4" /></svg>"##
-    );
-    svg::Renderer::draw_svg(
-        renderer,
-        svg::Svg {
-            handle: svg::Handle::from_memory(data.into_bytes()),
-            color: None,
-            rotation: 0.0.into(),
-            opacity: 1.0,
-        },
-        Rectangle::new(
-            Point::new(plot.x - 4.0, plot.y - 4.0),
-            Size::new(width, height),
-        ),
-    );
     for (index, point) in graph.points.iter().copied().enumerate() {
         let point = position(plot, point);
         if index == graph.selected {
