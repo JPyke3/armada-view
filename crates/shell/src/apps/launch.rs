@@ -1,3 +1,5 @@
+pub(crate) mod firefox;
+
 use super::{entries, inside_flatpak, locales, shown_in_plasma};
 use armada_view_core::{parse_bottom_env, BOTTOM_ENV_FILE};
 use freedesktop_desktop_entry::DesktopEntry;
@@ -100,23 +102,40 @@ impl BottomDisplay {
     }
 }
 
-pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Failure> {
+pub(crate) fn app_scale(logical: iced::Size) -> u32 {
+    (logical.width / 620.0)
+        .min(logical.height / 540.0)
+        .floor()
+        .max(1.0) as u32
+}
+
+pub(crate) fn spawn(id: &str, wayland: &Path, session: &str, scale: u32) -> Result<Child, Failure> {
     let locales = locales();
     let entry = entries(&locales)
         .find(|entry| entry.id() == id)
         .filter(shown_in_plasma)
         .ok_or(Failure::Entry)?;
-    let args = launch_args(&entry, &locales).ok_or(Failure::Unsupported)?;
+    let launch = launch_args(&entry, &locales).ok_or(Failure::Unsupported)?;
+    let scale = scale.to_string();
     let mut command = Command::new("/usr/bin/dbus-run-session");
+    command.arg("--dbus-daemon=/usr/bin/dbus-daemon").arg("--");
+    match launch {
+        Launch::Direct(args) => command.args(args),
+        Launch::Firefox(profile) => {
+            fs::create_dir_all(&profile).map_err(|_| Failure::Launcher)?;
+            firefox::configure(&mut command, wayland, &profile, &scale)
+        }
+    };
     command
-        .arg("--dbus-daemon=/usr/bin/dbus-daemon")
-        .arg("--")
-        .args(args)
         .env("WAYLAND_DISPLAY", wayland)
         .env("DISABLE_GAMESCOPE_WSI", "1")
         .env("ARMADA_VIEW_SESSION", session)
         .env("XDG_SESSION_TYPE", "wayland")
         .env("XDG_CURRENT_DESKTOP", "KDE")
+        .env("QT_QPA_PLATFORMTHEME", "KDE")
+        .env("QT_SCALE_FACTOR", &scale)
+        .env("QT_WAYLAND_DISABLE_WINDOWDECORATION", "1")
+        .env("GDK_SCALE", &scale)
         .env("GDK_BACKEND", "wayland")
         .env("QT_QPA_PLATFORM", "wayland")
         .env("MOZ_ENABLE_WAYLAND", "1")
@@ -124,6 +143,9 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Fa
         .env("SDL_VIDEODRIVER", "wayland")
         .env("SDL_VIDEO_DRIVER", "wayland");
     for inherited in [
+        "QT_SCREEN_SCALE_FACTORS",
+        "QT_FONT_DPI",
+        "GDK_DPI_SCALE",
         "DISPLAY",
         "XAUTHORITY",
         "WAYLAND_SOCKET",
@@ -146,10 +168,29 @@ pub(crate) fn spawn(id: &str, wayland: &Path, session: &str) -> Result<Child, Fa
     })
 }
 
-pub(super) fn launch_args(entry: &DesktopEntry, locales: &[String]) -> Option<Vec<String>> {
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Launch {
+    Direct(Vec<String>),
+    Firefox(PathBuf),
+}
+
+pub(super) fn launch_args(entry: &DesktopEntry, locales: &[String]) -> Option<Launch> {
     let command = entry.parse_exec_with_uris(&[], locales).ok()?;
     let (program, args) = command.split_first()?;
-    direct_launch(entry, program, args).then_some(command)
+    if entry.id() == "org.mozilla.firefox"
+        && matches!(program.as_str(), "firefox" | "/usr/bin/firefox")
+        && args.is_empty()
+        && !entry.terminal()
+        && entry.path().is_none_or(str::is_empty)
+    {
+        let data = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+            .filter(|path| path.is_absolute())?;
+        return Some(Launch::Firefox(data.join("armada-view/firefox")));
+    }
+    direct_launch(entry, program, args).then_some(Launch::Direct(command))
 }
 
 fn direct_launch(entry: &DesktopEntry, executable: &str, args: &[String]) -> bool {
@@ -346,6 +387,7 @@ impl LaunchSocket {
 
 impl Drop for LaunchSocket {
     fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.with_extension("firefox"));
         let _ = fs::remove_file(&self.0);
     }
 }
@@ -412,6 +454,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn app_scale_uses_the_logical_panel_once() {
+        assert_eq!(app_scale(iced::Size::new(1240.0, 1080.0)), 2);
+        assert_eq!(app_scale(iced::Size::new(620.0, 540.0)), 1);
+        assert_eq!(app_scale(iced::Size::new(960.0, 720.0)), 1);
+    }
+
+    #[test]
+    fn companion_firefox_uses_a_separate_profile() {
+        let entry = |exec: &str| {
+            DesktopEntry::from_str::<&str>(
+                "org.mozilla.firefox.desktop",
+                &format!("[Desktop Entry]\nType=Application\nName=Firefox\nCategories=Network;WebBrowser;\nExec={exec}\n"),
+                None,
+            )
+            .unwrap()
+        };
+        let launch = launch_args(&entry("firefox %u"), &[]).expect("native Firefox");
+        assert!(matches!(launch, Launch::Firefox(path) if path.ends_with("armada-view/firefox")));
+        for exec in [
+            "firefox --new-tab %u",
+            "firefox --profile /tmp/other",
+            "other",
+        ] {
+            assert!(launch_args(&entry(exec), &[]).is_none());
+        }
+    }
+
+    #[test]
     fn app_picker_only_offers_direct_window_launches() {
         let args = |fields: &str| {
             let entry = DesktopEntry::from_str::<&str>(
@@ -422,7 +492,10 @@ mod tests {
             .unwrap();
             launch_args(&entry, &[])
         };
-        assert_eq!(args("Exec=dolphin %U").unwrap(), ["dolphin"]);
+        assert_eq!(
+            args("Exec=dolphin %U").unwrap(),
+            Launch::Direct(vec!["dolphin".into()])
+        );
         for fields in [
             "Exec=steamos-session-select gamescope",
             "Exec=/usr/bin/wheekboard --backend uinput",

@@ -113,6 +113,7 @@ dependencies = [
  "smithay-client-toolkit 0.19.2",
  "tokio",
  "wayland-client",
+ "wayland-protocols-wlr",
  "wayland-scanner",
 ]
 

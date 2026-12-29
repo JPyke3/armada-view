@@ -56,7 +56,11 @@ enum Request {
 }
 
 impl Sessions {
-    pub(super) fn start(wm: Connection, pixels: (u32, u32)) -> io::Result<Self> {
+    pub(super) fn start(
+        wm: Connection,
+        pixels: (u32, u32),
+        logical: iced::Size,
+    ) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
         let (outgoing, events) = mpsc::channel();
         let from_bar = requests.clone();
@@ -69,7 +73,7 @@ impl Sessions {
         })?;
         thread::Builder::new()
             .name("app-sessions".into())
-            .spawn(move || Worker::new(wm, bar, outgoing).run(incoming))?;
+            .spawn(move || Worker::new(wm, bar, outgoing, logical).run(incoming))?;
         Ok(Self { requests, events })
     }
 
@@ -130,6 +134,7 @@ struct Starting {
 type CloseQueue = VecDeque<(u64, Toplevel)>;
 
 struct Worker {
+    app_scale: u32,
     wm: Connection,
     bar: Bar,
     events: Sender<Event>,
@@ -145,8 +150,9 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(wm: Connection, bar: Bar, events: Sender<Event>) -> Self {
+    fn new(wm: Connection, bar: Bar, events: Sender<Event>, logical: iced::Size) -> Self {
         Self {
+            app_scale: launch::app_scale(logical),
             wm,
             bar,
             events,
@@ -255,7 +261,7 @@ impl Worker {
         self.next_id += 1;
         let id = self.next_id;
         let token = format!("{}:{id}:{}", process::id(), self.wm.wayland().display());
-        match launch::spawn(&desktop_id, self.wm.wayland(), &token) {
+        match launch::spawn(&desktop_id, self.wm.wayland(), &token, self.app_scale) {
             Ok(child) => {
                 self.children.push((id, child));
                 self.starting = Some(Starting {
@@ -472,6 +478,13 @@ impl Worker {
             session.front = window;
         }
         self.show(Mode::App(app))?;
+        if let Some(session) = self
+            .find(app)
+            .filter(|s| s.app.desktop_id == "org.mozilla.firefox")
+        {
+            launch::firefox::close(self.wm.wayland(), &session.token);
+            return Ok(());
+        }
         self.wm.close(window.id)
     }
 
@@ -630,7 +643,7 @@ fn browse(ids: impl Iterator<Item = u64>, selected: u64, step: i32) -> Option<u6
     ids.get(index.checked_add_signed(step as isize)?).copied()
 }
 
-fn process_token(pid: u32) -> Option<String> {
+pub(crate) fn process_token(pid: u32) -> Option<String> {
     let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
     environ
         .split(|&byte| byte == 0)

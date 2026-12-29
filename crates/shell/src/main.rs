@@ -197,7 +197,7 @@ impl Shell {
             software_renderer: Cell::default(),
             apps: apps::Apps::default(),
             sessions: sessions.and_then(|(wm, pixels)| {
-                session::Sessions::start(wm, pixels).map_err(|err| {
+                session::Sessions::start(wm, pixels, window_size).map_err(|err| {
                     eprintln!("armada-view: setting up app navigation: {err}");
                     apps::launch::Failure::NoSessions
                 })
