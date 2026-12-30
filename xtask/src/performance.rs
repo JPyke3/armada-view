@@ -1,6 +1,6 @@
 use super::{
-    capture, cleanup, expect_title, launch_with_backend, near, png_pixel, read_stamp, root,
-    window_id, write_selection, xdotool,
+    capture, capture_when, cleanup, expect_title, launch_with_backend, near, png_pixel, read_stamp,
+    root, window_id, write_selection, xdotool,
 };
 use armada_view_core::{THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use std::fs::{self, File};
@@ -94,17 +94,22 @@ fn capture_preview() -> Result<(), String> {
             click(1090.0, 100.0)?;
             thread::sleep(super::ambient::TIMEOUT + Duration::from_secs(1));
             expect_title(&stamp.display, "Armada View - Performance")?;
-            capture(&stamp, &evidence, "cores-idle", &title)?;
+            let capture_page = |name, active_x, inactive_x| {
+                capture_when(&stamp, &evidence, name, &title, |image| {
+                    let active = png_pixel(image, active_x, 1005)?;
+                    let inactive = png_pixel(image, inactive_x, 1005)?;
+                    if near(active, [255; 3]) && near(inactive, [146, 151, 156]) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "expected white and grey dots, saw {active:?} and {inactive:?}"
+                        ))
+                    }
+                })
+            };
+            capture_page("cores-idle", 590, 650)?;
             click(650.0, 1005.0)?;
-            capture(&stamp, &evidence, "system", &title)?;
-            for (page, active_x, inactive_x) in [("cores-idle", 590, 650), ("system", 650, 590)] {
-                let image = evidence.join(format!("{page}.png"));
-                if !near(png_pixel(&image, active_x, 1005)?, [255; 3])
-                    || !near(png_pixel(&image, inactive_x, 1005)?, [146, 151, 156])
-                {
-                    return Err(format!("unexpected page indicator on {page}"));
-                }
-            }
+            capture_page("system", 650, 590)?;
             click(148.0, 100.0)?;
             click(600.0, 570.0)?;
             expect_title(&stamp.display, "Armada View - 424242 no art")?;

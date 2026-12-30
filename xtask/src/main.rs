@@ -242,6 +242,7 @@ fn launch_with_backend(fixture: &str, backend: &str) -> Result<(), String> {
     let xvfb_log = fs::File::create(&log_path).map_err(|err| err.to_string())?;
     let mut xvfb = Command::new("Xvfb")
         .args([
+            "-noreset",
             "-displayfd",
             "1",
             "-screen",
@@ -938,6 +939,33 @@ fn label_band(path: &Path, area: &str) -> Result<(f32, f32), String> {
         .parse()
         .map_err(|_| format!("convert band {text}"))?;
     Ok((spread, peak))
+}
+
+fn capture_when(
+    stamp: &Instance,
+    evidence: &Path,
+    name: &str,
+    expected_title: &str,
+    mut check: impl FnMut(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let png = evidence.join(format!("{name}.png"));
+    loop {
+        let title = current_title(&stamp.display)?;
+        if title != expected_title {
+            return Err(format!(
+                "{name} title {title:?}, expected {expected_title:?}"
+            ));
+        }
+        capture(stamp, evidence, name, &title)?;
+        match check(&png) {
+            Ok(()) => return Ok(()),
+            Err(err) if start.elapsed() >= Duration::from_secs(15) => {
+                return Err(format!("{name}: {err}"));
+            }
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
 }
 
 fn capture(stamp: &Instance, evidence: &Path, name: &str, title: &str) -> Result<(), String> {

@@ -1,11 +1,10 @@
 use super::{
-    artwork_logo, capture, current_title, expect_title, near, png_pixel, thor_bottom_px, window_id,
+    artwork_logo, capture_when, expect_title, near, png_pixel, thor_bottom_px, window_id,
     write_bytes, write_selection, xdotool, Instance, HERO_PNG, MOON,
 };
 use std::path::Path;
 use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const TEST_LOGO: &[u8] = include_bytes!("ambient-logo.png");
 const COLOR_LOGO_PIXEL: [u8; 3] = [98, 224, 203];
@@ -81,33 +80,6 @@ fn capture_active(
         xdotool(&stamp.display, &["mousemove", "--window", window, x, "80"])?;
         check_active(png)
     })
-}
-
-fn capture_when(
-    stamp: &Instance,
-    evidence: &Path,
-    name: &str,
-    expected_title: &str,
-    mut check: impl FnMut(&Path) -> Result<(), String>,
-) -> Result<(), String> {
-    let start = Instant::now();
-    let png = evidence.join(format!("{name}.png"));
-    loop {
-        let title = current_title(&stamp.display)?;
-        if title != expected_title {
-            return Err(format!(
-                "{name} title {title:?}, expected {expected_title:?}"
-            ));
-        }
-        capture(stamp, evidence, name, &title)?;
-        match check(&png) {
-            Ok(()) => return Ok(()),
-            Err(err) if start.elapsed() >= Duration::from_secs(15) => {
-                return Err(format!("{name}: {err}"));
-            }
-            Err(_) => thread::sleep(Duration::from_millis(100)),
-        }
-    }
 }
 
 fn check_active(png: &Path) -> Result<(), String> {
