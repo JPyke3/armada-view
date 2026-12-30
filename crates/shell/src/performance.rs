@@ -8,22 +8,23 @@ use std::time::{Duration, Instant};
 use telemetry::{Device, Pacing, Telemetry};
 
 pub use battery::read_battery_percent;
-pub use view::performance;
 
 const WINDOW: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Section {
+pub enum Overlay {
+    Off,
     #[default]
-    Frame,
-    Compute,
-    Memory,
-    Battery,
+    Fps,
+    Summary,
+    Details,
+    Cores,
+    System,
 }
 
 #[derive(Default)]
 pub struct Performance {
-    section: Section,
+    overlay: Overlay,
     game: Option<Game>,
     telemetry: Telemetry,
     pacing: Option<Pacing>,
@@ -40,8 +41,8 @@ struct Game {
 }
 
 impl Performance {
-    pub fn select(&mut self, section: Section) {
-        self.section = section;
+    pub fn select(&mut self, overlay: Overlay) {
+        self.overlay = overlay;
     }
 
     /// Binds frame telemetry to the active game.
@@ -72,12 +73,8 @@ impl Performance {
         self.telemetry.reset();
     }
 
-    pub fn battery_percent(&self) -> Option<u8> {
-        self.battery.percent
-    }
-
     pub fn poll(&mut self, now: Instant, active: bool) {
-        if !active {
+        if !active || self.overlay == Overlay::Off {
             self.clear_samples();
             return;
         }

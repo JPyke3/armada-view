@@ -88,13 +88,25 @@ GitHub Actions builds both packages on pushes and pull requests. Publishing a Gi
 
 ## Performance overlay
 
-Open **Controls > Performance** while a game is running. The [R1 MangoApp exporter](integration/mangohud/README.md) supplies up to 12 seconds of frame times, even with Steam's overlay hidden. Frame pacing shows FPS, frame time, and the Gamescope limit when reported. P99 and 1% low appear after 100 consecutive samples. The chart resets when you switch games or wake the handheld. Stale readings clear after three seconds.
+Open **Controls > Performance**. Tap a number to change the layout while you play. View remembers the selection until it quits. Ambient mode stays off on every Performance screen, including **OFF**.
 
-Switch to **CPU & GPU**, **Memory**, or **Battery** for device readings. Unavailable sensor values stay blank.
+| Level | Readings |
+| --- | --- |
+| OFF | Hides the readings. Tap the blank area or tap **OFF** again to return to the game screen. |
+| 1 | Large FPS counter |
+| 2 | FPS, frame time, CPU and GPU usage, battery level, discharge power and remaining time |
+| 3 | FPS, frame time with minimum and maximum, CPU and GPU usage, temperatures and clocks, battery, RAM and VRAM |
+| 4 | Per-core usage and clocks on the first page. Battery, memory, refresh rate, upscaler and network traffic on the second. |
+
+Swipe sideways on **4**, tap either dot or tap **4** again to switch pages. Swipe down over the readings to return to the controls. Press Escape to close Performance.
+
+The [R1 MangoApp exporter](integration/mangohud/README.md) supplies up to 12 seconds of frame times even with Steam's overlay hidden. The graph resets on wake or game change. Stale readings clear after three seconds. A dash means the reading is unavailable.
+
+The overlay uses a subset of Nunito Sans under the [SIL Open Font License](crates/shell/assets/nunito-sans/OFL.txt). Run `armada-view --font-license` to read it.
 
 ### Fallback for older images
 
-On an image without the exporter, [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging) can supply periodic readings. They cannot establish per-frame percentiles or the limit. Keep separate directories for each game.
+On an image without the exporter, [MangoHUD CSV logs](https://github.com/flightlessmango/MangoHud#fps-logging) can supply periodic readings. Keep separate directories for each game.
 
 1. Create `~/.local/share/armada-view/mangohud/<appid>`. Replace `<appid>` with the game's Steam app ID.
 2. Add these options to the game's MangoHUD configuration. Replace the example app ID with yours. Expand `~` if your MangoHUD version does not expand it.

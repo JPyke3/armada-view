@@ -70,9 +70,16 @@ def fill_log(work, stop):
         spike = {13: 5, 24: 10, 41: 13, 53: 7}.get(step, 0)
         frame = 16.7 + math.sin(step * .31) * .8 + spike
         rows.append(f"{1000 / frame:.1f},{frame:.2f},{40 + step % 5},{78 + step % 11},5.8,2450,820,62,57,{step * 200_000_000}")
-    path.write_text("\n".join(rows) + "\n")
-    while not stop.wait(.4):
-        path.touch()
+    while not stop.is_set():
+        pending = path.with_suffix(".tmp")
+        pending.write_text("\n".join(rows) + "\n")
+        pending.replace(path)
+        if stop.wait(.2):
+            return
+        step += 1
+        frame = 16.7 + math.sin(step * .31) * .8
+        rows.append(f"{1000 / frame:.1f},{frame:.2f},40,78,5.8,2450,820,62,57,{step * 200_000_000}")
+        del rows[1]
 
 
 def stop(process, sig=signal.SIGTERM):
@@ -198,10 +205,16 @@ def walkthrough(d, work, stack):
     stack.callback(feed.set)
     threading.Thread(target=fill_log, args=(work, feed), daemon=True).start()
     time.sleep(.7)
-    d.shot("performance-pacing")
-    for x, section in ((896, "compute"), (1008, "memory"), (1120, "battery")):
-        d.click(x, 274)
+    d.shot("performance-fps")
+    for x, section in ((620, "pacing"), (854, "details"), (1090, "cores")):
+        d.click(x, 100)
         d.shot(f"performance-{section}")
+    d.drag(990, 520, 240, 520)
+    d.shot("performance-system")
+    d.click(148, 100)
+    d.shot("performance-off")
+    d.drag(630, 340, 630, 840)
+    d.expect("Apps")
     d.click(870, 998)
     d.expect("Settings")
     d.shot("settings")
@@ -266,6 +279,9 @@ def navigation_motion(d):
                         (870, 998, "Settings")):
         d.click(x, y)
         d.expect(title)
+        if title == "Performance":
+            d.drag(630, 340, 630, 840)
+            d.expect("Apps")
         time.sleep(.4)
     d.click(260, 740)
     time.sleep(.5)

@@ -1,496 +1,437 @@
 mod chart;
+mod gesture;
 
-use super::battery::Status;
-use super::telemetry::{GpuMemory, Memory, Pacing, Processor};
-use super::{Performance, Section};
-use crate::icons::Icon;
-use crate::style::{ACCENT, INK, MUTED, OUTLINE, PANEL, SELECTED, SEMIBOLD};
-use crate::Message;
-use iced::alignment::Vertical;
-use iced::widget::{
-    button, column, container, horizontal_rule, progress_bar, row, rule, text, Column, Space, Text,
+use super::telemetry::{GpuMemory, Pacing};
+use super::{Overlay, Performance};
+use crate::{navigation::Action, Message};
+use iced::alignment::{Horizontal, Vertical};
+use iced::widget::{button, column, container, row, stack, text, Canvas, Space};
+use iced::{border, color, font, Color, Element, Fill, FillPortion, Font, Length, Size};
+
+const FIELD: Color = color!(0x0d141c);
+const PANEL: Color = color!(0x20252c);
+const CORE: Color = color!(0x161d24);
+const LABEL: Color = color!(0x92979c);
+const VALUE: Color = color!(0xdbdee3);
+const REGULAR: Font = Font::with_name("Nunito Sans");
+const BOLD: Font = Font {
+    weight: font::Weight::Bold,
+    ..REGULAR
 };
-use iced::{border, color, Color, Element, Fill, Size};
-use std::borrow::Cow;
 
-const MINT: Color = color!(0x77dccb);
-const LAVENDER: Color = color!(0xc3a6f2);
-const AMBER: Color = color!(0xe7bb7b);
-const NOT_REPORTED: &str = "Not reported";
-const NOT_APPLICABLE: &str = "Not applicable";
+type Tile<'a> = Element<'a, Message>;
 
-pub fn performance<'a>(
-    state: &'a Performance,
-    size: Size,
-    game_name: Option<&'a str>,
-) -> Element<'a, Message> {
-    let scale = crate::navigation::scale(size);
-    let game = match (game_name, state.game) {
-        (Some(name), _) => short_name(name),
-        (None, Some(game)) => Cow::Owned(format!("Game {}", game.id)),
-        (None, None) => Cow::Borrowed("Device only"),
-    };
-    let heading = row![
-        value("Performance", 52.0, INK, scale),
-        Space::with_width(Fill),
-        copy(game, 32.0, MUTED, scale),
-    ]
-    .spacing(24.0 * scale)
-    .height(64.0 * scale)
-    .align_y(Vertical::Center);
-    let subheading = row![
-        copy(section_name(state.section), 36.0, INK, scale),
-        Space::with_width(Fill),
-        sections(state.section, scale),
-    ]
-    .align_y(Vertical::Center);
-    let has_game = game_name.is_some() || state.game.is_some();
-    let cpu_clock = if state.device.cpu_clock_is_policy_max {
-        "Highest clock"
-    } else {
-        "Clock"
-    };
-    let body: Element<'_, Message> = match state.section {
-        Section::Frame => match &state.pacing {
-            Some(pacing) => frame(pacing, scale),
-            None => no_feed(has_game, scale),
-        },
-        Section::Compute => row![
-            processor("CPU", state.device.cpu, cpu_clock, scale),
-            processor("GPU", state.device.gpu, "Clock", scale),
-        ]
-        .spacing(24.0 * scale)
-        .into(),
-        Section::Memory => memory(state.device.memory, has_game, scale),
-        Section::Battery => battery(state, scale),
-    };
-    column![
-        heading,
-        Space::with_height(24.0 * scale),
-        subheading,
-        Space::with_height(34.0 * scale),
-        body,
-    ]
-    .width(Fill)
-    .into()
-}
-
-fn short_name(name: &str) -> Cow<'_, str> {
-    match name.char_indices().nth(28) {
-        Some((end, _)) => Cow::Owned(format!("{}…", &name[..end])),
-        None => Cow::Borrowed(name),
-    }
-}
-
-fn section_name(section: Section) -> &'static str {
-    match section {
-        Section::Frame => "Frame pacing",
-        Section::Compute => "CPU & GPU",
-        Section::Memory => "Memory",
-        Section::Battery => "Battery",
-    }
-}
-
-fn sections(selected: Section, scale: f32) -> Element<'static, Message> {
-    let mut tabs = row![].spacing(2.0 * scale);
-    for section in [
-        Section::Frame,
-        Section::Compute,
-        Section::Memory,
-        Section::Battery,
-    ] {
-        let active = section == selected;
-        let icon = crate::icons::icon(
-            match section {
-                Section::Frame => Icon::Performance,
-                Section::Compute => Icon::Cpu,
-                Section::Memory => Icon::Memory,
-                Section::Battery => Icon::BatteryMedium,
-            },
-            if active { INK } else { MUTED },
-            48.0 * scale,
-        );
-        let tab = button(container(icon).center(Fill))
-            .on_press(Message::Performance(section))
-            .padding(0)
-            .width(110.0 * scale)
-            .height(88.0 * scale)
-            .style(move |_, status| button::Style {
-                background: match status {
-                    _ if active => Some(SELECTED.into()),
-                    button::Status::Hovered | button::Status::Pressed => Some(OUTLINE.into()),
-                    _ => None,
-                },
-                border: border::rounded(16.0 * scale),
-                ..button::Style::default()
-            });
-        tabs = tabs.push(tab);
-    }
-    container(tabs)
-        .padding(6.0 * scale)
-        .style(move |_| surface(PANEL, 20.0 * scale))
-        .into()
-}
-
-fn frame(pacing: &Pacing, scale: f32) -> Element<'_, Message> {
-    let readings = row![
-        metric(
-            "Frame rate",
-            pacing.fps.map(|fps| format!("{fps:.0} FPS")),
-            MINT,
-            scale
-        ),
-        metric(
-            "Frame time",
-            pacing.frame_ms.map(|ms| format!("{ms:.1} ms")),
-            INK,
-            scale
-        ),
-        metric(
-            "1% low",
-            pacing
-                .tail
-                .as_ref()
-                .map(|tail| format!("{:.0} FPS", tail.low_fps)),
-            MINT,
-            scale
-        ),
-    ]
-    .spacing(34.0 * scale);
-    let title = row![
-        value("Frame time", 32.0, INK, scale),
-        Space::with_width(Fill),
-        copy("Last 12 seconds", 28.0, MUTED, scale),
-    ]
-    .align_y(Vertical::Center);
-    let mut legend = row![].height(34.0 * scale).align_y(Vertical::Center);
-    if let Some(limit) = pacing.limit {
-        let target = 1_000.0 / f32::from(limit);
-        legend = legend.push(copy(
-            format!("{limit} FPS limit · {target:.1} ms"),
-            27.0,
-            AMBER,
-            scale,
-        ));
-    }
-    if let Some(tail) = &pacing.tail {
-        legend = legend.push(Space::with_width(Fill)).push(copy(
-            format!("P99  {:.1} ms", tail.p99_ms),
-            28.0,
-            INK,
-            scale,
-        ));
-    }
-    let graph = card(
-        column![title, chart::chart(pacing, scale), legend]
-            .spacing(8.0 * scale)
-            .padding([22.0 * scale, 34.0 * scale]),
-        274.0,
-        scale,
-    );
-    column![readings, Space::with_height(32.0 * scale), graph].into()
-}
-
-fn metric(
-    label: &'static str,
-    reading: Option<String>,
-    ink: Color,
-    scale: f32,
-) -> Element<'static, Message> {
-    let color = if reading.is_some() { ink } else { MUTED };
-    column![
-        copy(label, 32.0, MUTED, scale),
-        value(
-            reading.unwrap_or_else(|| "—".to_owned()),
-            62.0,
-            color,
-            scale
-        ),
-    ]
-    .spacing(10.0 * scale)
-    .width(Fill)
-    .into()
-}
-
-fn no_feed(game: bool, scale: f32) -> Element<'static, Message> {
-    let context = if game {
-        "No recent frame data for this game."
-    } else {
-        "No active game."
-    };
-    column![
-        Space::with_height(10.0 * scale),
-        card(
-            column![
-                value("Frame data unavailable", 50.0, INK, scale),
-                Space::with_height(52.0 * scale),
-                copy(context, 36.0, MUTED, scale),
-                Space::with_height(37.0 * scale),
-                copy(
-                    "Device readings are in the other sections.",
-                    36.0,
-                    MUTED,
-                    scale
-                ),
-            ]
-            .padding([52.0 * scale, 40.0 * scale]),
-            404.0,
-            scale,
-        ),
-    ]
-    .into()
-}
-
-fn processor(
-    name: &'static str,
-    readings: Processor,
-    clock_label: &'static str,
-    scale: f32,
-) -> Element<'static, Message> {
-    let headline = headline(
-        copy(name, 36.0, INK, scale).font(SEMIBOLD).into(),
-        readings.load.map(|load| format!("{load:.0}%")),
-        ACCENT,
-        50.0,
-        scale,
-    );
-    let clock = readings.mhz.map(|mhz| {
-        if mhz >= 1000.0 {
-            format!("{:.1} GHz", mhz / 1000.0)
+impl Performance {
+    pub fn view(&self, size: Size) -> Tile<'_> {
+        let u = (size.width / 376.0).min(size.height / 327.0);
+        let overlay = self.overlay;
+        let s = Layout { u, overlay };
+        let gap = if overlay == Overlay::Summary {
+            11.0
         } else {
-            format!("{mhz:.0} MHz")
-        }
-    });
-    card(
-        column![
-            headline,
-            Space::with_height(28.0 * scale),
-            track(readings.load.map(|load| load / 100.0), ACCENT, scale),
-            Space::with_height(10.0 * scale),
-            detail(clock_label, clock, 84.0, scale),
-            detail("Temperature", temperature(readings.temp_c), 84.0, scale),
-            detail(
-                "Power",
-                readings.watts.map(|watts| format!("{watts:.1} W")),
-                84.0,
-                scale
-            ),
-        ]
-        .padding([24.0 * scale, 32.0 * scale]),
-        434.0,
-        scale,
-    )
-}
-
-fn memory(memory: Memory, has_game: bool, scale: f32) -> Element<'static, Message> {
-    let ram = capacity(memory.ram_used, memory.ram_total);
-    let fraction = memory
-        .ram_used
-        .zip(memory.ram_total)
-        .map(|(used, total)| used / total);
-    let main = overview("System RAM", None, ram, fraction, LAVENDER, 46.0, scale);
-    let gpu = match memory.gpu {
-        Some(GpuMemory::Shared) => Some("Shared with system".to_owned()),
-        Some(GpuMemory::Used(gib)) => Some(format!("{gib:.1} GiB")),
-        None => None,
-    };
-    let game_rss = if has_game {
-        memory.game_rss.map(|gib| {
-            if gib < 1.0 {
-                format!("{:.0} MiB", gib * 1024.0)
-            } else {
-                format!("{gib:.1} GiB")
+            5.5
+        } * u;
+        let pad = 11.0 * u;
+        let compact = overlay == Overlay::Cores;
+        let detail = matches!(overlay, Overlay::Cores | Overlay::System);
+        let pacing = self.pacing.as_ref();
+        let fps = || pacing.and_then(|p| p.fps).map(|v| format!("{v:.0}"));
+        let cpu = self.device.cpu;
+        let gpu = self.device.gpu;
+        let memory = self.device.memory;
+        let battery = || self.battery.percent.map(|v| format!("{v}%"));
+        let power = || self.battery.discharge_w.map(|v| format!("{v:.1} W"));
+        let time = || {
+            self.battery
+                .remaining_s
+                .map(|t| format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60))
+        };
+        let ram = || memory.ram_used.map(gib);
+        let vram = || {
+            memory.gpu.map(|value| match value {
+                GpuMemory::Shared => "Shared".to_owned(),
+                GpuMemory::Used(n) => gib(n),
+            })
+        };
+        let body: Tile<'_> = match overlay {
+            Overlay::Off => Space::new(Fill, Fill).into(),
+            Overlay::Fps => s.tile("FPS", fps()),
+            Overlay::Summary => column![
+                row![s.tile("FPS", fps()), s.frametime(pacing)]
+                    .spacing(gap)
+                    .height(Fill),
+                row![
+                    s.tile("CPU Usage", percent(cpu.load)),
+                    s.tile("GPU Usage", percent(gpu.load)),
+                    s.tile("Battery level", battery())
+                ]
+                .spacing(gap)
+                .height(Fill),
+                row![
+                    s.tile("Power Consumption", power()),
+                    s.tile("Remaining time", time())
+                ]
+                .spacing(gap)
+                .height(Fill),
+            ]
+            .spacing(gap)
+            .into(),
+            Overlay::Details => column![
+                row![s.tile("FPS", fps()), s.frametime(pacing)]
+                    .spacing(gap)
+                    .height(Fill),
+                row![
+                    s.tile("CPU Usage", percent(cpu.load)),
+                    s.portion("CPU Temperature", temperature(cpu.temp_c), 135),
+                    s.wide("CPU Clock", clock(cpu.mhz))
+                ]
+                .spacing(gap)
+                .height(Fill),
+                row![
+                    s.tile("GPU Usage", percent(gpu.load)),
+                    s.portion("GPU Temperature", temperature(gpu.temp_c), 135),
+                    s.wide("GPU Clock", clock(gpu.mhz))
+                ]
+                .spacing(gap)
+                .height(Fill),
+                row![
+                    s.tile("Battery", battery()),
+                    s.tile("RAM Usage", ram()),
+                    s.tile("VRAM Usage", vram())
+                ]
+                .spacing(gap)
+                .height(Fill),
+            ]
+            .spacing(gap)
+            .into(),
+            Overlay::Cores => {
+                let cores = |start: usize| {
+                    let mut cards = row![].spacing(gap).height(FillPortion(51));
+                    for index in start..start + 4 {
+                        let core = self.device.cores[index];
+                        let values = column![
+                            s.label(format!("CPU{index}")),
+                            s.value(percent(core.and_then(|v| v.load))),
+                            s.value(clock(core.and_then(|v| v.mhz))),
+                        ];
+                        cards = cards.push(s.card(values, CORE, Fill));
+                    }
+                    cards
+                };
+                column![
+                    row![s.tile("FPS", fps()), s.frametime(pacing)]
+                        .spacing(gap)
+                        .height(FillPortion(32)),
+                    row![
+                        s.tile("GPU Usage", percent(gpu.load)),
+                        s.wide("GPU Clock", clock(gpu.mhz)),
+                        s.tile("GPU Temperature", temperature(gpu.temp_c))
+                    ]
+                    .spacing(gap)
+                    .height(FillPortion(32)),
+                    row![
+                        s.tile("CPU Usage", percent(cpu.load)),
+                        s.wide("CPU Clock", clock(cpu.mhz)),
+                        s.tile("CPU Temperature", temperature(cpu.temp_c))
+                    ]
+                    .spacing(gap)
+                    .height(FillPortion(32)),
+                    cores(0),
+                    cores(4),
+                ]
+                .spacing(gap)
+                .into()
             }
-        })
-    } else {
-        Some(NOT_APPLICABLE.to_owned())
-    };
-    let swap = if memory.swap_total == Some(0.0) {
-        Some("No swap configured".to_owned())
-    } else {
-        capacity(memory.swap_used, memory.swap_total)
-    };
-    column![
-        main,
-        detail_rows(
-            [
-                ("Game resident memory", game_rss),
-                ("Swap used", swap),
-                ("GPU memory", gpu),
-            ],
-            scale,
-        ),
-    ]
-    .into()
-}
-
-fn battery(state: &Performance, scale: f32) -> Element<'static, Message> {
-    let battery = state.battery;
-    let percent = state.battery_percent();
-    let main = overview(
-        "Battery",
-        Some(battery.status.map_or(NOT_REPORTED, Status::label)),
-        percent.map(|percent| format!("{percent}%")),
-        percent.map(|percent| f32::from(percent) / 100.0),
-        AMBER,
-        62.0,
-        scale,
-    );
-    let discharge = match battery.status {
-        Some(Status::Discharging) => battery.discharge_w.map(|watts| format!("{watts:.1} W")),
-        Some(_) => Some(NOT_APPLICABLE.to_owned()),
-        None => None,
-    };
-    let remaining = match battery.status {
-        Some(Status::Discharging) => battery.remaining_s.map(|seconds| {
-            let minutes = seconds.div_ceil(60);
-            if minutes < 60 {
-                format!("{minutes} min")
-            } else {
-                format!("{} h {} min", minutes / 60, minutes % 60)
-            }
-        }),
-        Some(_) => Some(NOT_APPLICABLE.to_owned()),
-        None => None,
-    };
-    column![
-        main,
-        detail_rows(
-            [
-                ("Discharge rate", discharge),
-                ("Time remaining", remaining),
-                ("Battery temperature", temperature(battery.temp_c)),
-            ],
-            scale,
-        ),
-    ]
-    .into()
-}
-
-fn overview(
-    title: &'static str,
-    note: Option<&'static str>,
-    reading: Option<String>,
-    fraction: Option<f32>,
-    ink: Color,
-    reading_size: f32,
-    scale: f32,
-) -> Element<'static, Message> {
-    let mut label = row![value(title, 38.0, INK, scale)].align_y(Vertical::Center);
-    if let Some(note) = note {
-        label = label
-            .push(Space::with_width(70.0 * scale))
-            .push(copy(note, 32.0, MUTED, scale));
-    }
-    card(
-        column![
-            container(headline(label.into(), reading, ink, reading_size, scale))
-                .center_y(64.0 * scale),
-            Space::with_height(42.0 * scale),
-            track(fraction, ink, scale),
+            Overlay::System => column![
+                row![
+                    s.tile("Battery", battery()),
+                    s.tile("Pwr Consumpt.", power()),
+                    s.tile("Remaining time", time())
+                ]
+                .spacing(gap)
+                .height(Fill),
+                row![s.tile("VRAM Usage", vram()), s.tile("RAM Usage", ram())]
+                    .spacing(gap)
+                    .height(Fill),
+                row![
+                    s.tile(
+                        "Display Refresh Rate",
+                        pacing.and_then(|p| p.refresh_hz).map(|v| v.to_string())
+                    ),
+                    s.tile(
+                        "Upscaler",
+                        pacing.and_then(|p| p.upscaler).map(str::to_owned)
+                    )
+                ]
+                .spacing(gap)
+                .height(Fill),
+                row![
+                    s.tile("Download", self.device.traffic.map(|t| rate(t.down))),
+                    s.tile("Upload", self.device.traffic.map(|t| rate(t.up)))
+                ]
+                .spacing(gap)
+                .height(Fill),
+            ]
+            .spacing(gap)
+            .into(),
+        };
+        let surface = stack![
+            body,
+            Canvas::new(gesture::Swipe(overlay))
+                .width(Fill)
+                .height(Fill)
         ]
-        .padding([20.0 * scale, 34.0 * scale]),
-        178.0,
-        scale,
-    )
-}
-
-fn headline(
-    label: Element<'static, Message>,
-    reading: Option<String>,
-    ink: Color,
-    size: f32,
-    scale: f32,
-) -> Element<'static, Message> {
-    let right = match reading {
-        Some(reading) => value(reading, size, ink, scale),
-        None => copy(NOT_REPORTED, 32.0, MUTED, scale),
-    };
-    row![label, Space::with_width(Fill), right]
-        .align_y(Vertical::Center)
-        .into()
-}
-
-fn track(fraction: Option<f32>, ink: Color, scale: f32) -> Element<'static, Message> {
-    progress_bar(0.0..=1.0, fraction.unwrap_or(0.0))
-        .height(10.0 * scale)
-        .style(move |_| progress_bar::Style {
-            background: OUTLINE.into(),
-            bar: ink.into(),
-            border: border::rounded(5.0 * scale),
-        })
-        .into()
-}
-
-fn capacity(used: Option<f32>, total: Option<f32>) -> Option<String> {
-    match (used, total) {
-        (Some(used), Some(total)) => Some(format!("{used:.1} / {} GiB", gib_total(total))),
-        (Some(used), None) => Some(format!("{used:.1} GiB used")),
-        (None, Some(total)) => Some(format!("{} GiB total", gib_total(total))),
-        (None, None) => None,
-    }
-}
-
-fn gib_total(gib: f32) -> String {
-    format!("{gib:.1}").trim_end_matches(".0").to_owned()
-}
-
-fn temperature(temp: Option<f32>) -> Option<String> {
-    temp.map(|celsius| format!("{celsius:.0} °C"))
-}
-
-fn detail_rows(rows: [(&'static str, Option<String>); 3], scale: f32) -> Element<'static, Message> {
-    let mut list = column![].padding([4.0 * scale, 8.0 * scale]);
-    for (index, (label, reading)) in rows.into_iter().enumerate() {
-        if index > 0 {
-            list = list.push(horizontal_rule(1).style(|_| rule::Style {
-                color: OUTLINE,
-                width: 1,
-                radius: 0.0.into(),
-                fill_mode: rule::FillMode::Full,
-            }));
-        }
-        list = list.push(detail(label, reading, 79.0, scale));
-    }
-    list.into()
-}
-
-fn detail(
-    label: &'static str,
-    reading: Option<String>,
-    height: f32,
-    scale: f32,
-) -> Element<'static, Message> {
-    let right = match reading {
-        Some(reading) => value(reading, 32.0, INK, scale),
-        None => copy(NOT_REPORTED, 32.0, MUTED, scale),
-    };
-    row![
-        copy(label, 30.0, MUTED, scale),
-        Space::with_width(Fill),
-        right
-    ]
-    .height(height * scale)
-    .align_y(Vertical::Center)
-    .into()
-}
-
-fn value<'a>(label: impl Into<Cow<'a, str>>, size: f32, ink: Color, scale: f32) -> Text<'a> {
-    copy(label, size, ink, scale).font(SEMIBOLD)
-}
-
-fn copy<'a>(label: impl Into<Cow<'a, str>>, size: f32, ink: Color, scale: f32) -> Text<'a> {
-    text(label.into()).size(size * scale).color(ink)
-}
-
-fn card<'a>(body: Column<'a, Message>, height: f32, scale: f32) -> Element<'a, Message> {
-    container(body)
         .width(Fill)
-        .height(height * scale)
-        .style(move |_| surface(PANEL, 28.0 * scale))
-        .into()
+        .height(Fill);
+        let mut page = column![
+            s.selector()
+                .height(if compact { 39.0 * u } else { 44.0 * u }),
+            surface
+        ]
+        .spacing(pad)
+        .align_x(Horizontal::Center);
+        if detail {
+            page = page.push(s.pager());
+        }
+        container(page)
+            .padding(pad)
+            .width(Fill)
+            .height(Fill)
+            .style(|_| container::background(FIELD))
+            .into()
+    }
 }
 
-fn surface(fill: Color, radius: f32) -> container::Style {
-    container::Style::from(fill).border(border::rounded(radius))
+#[derive(Clone, Copy)]
+struct Layout {
+    u: f32,
+    overlay: Overlay,
+}
+
+impl Layout {
+    fn selector(self) -> iced::widget::Container<'static, Message> {
+        let u = self.u;
+        let mut tabs = row![].spacing(3.0 * u);
+        for (label, target) in [
+            ("OFF", Overlay::Off),
+            ("1", Overlay::Fps),
+            ("2", Overlay::Summary),
+            ("3", Overlay::Details),
+            ("4", Overlay::Cores),
+        ] {
+            let active = self.overlay == target
+                || (target == Overlay::Cores && self.overlay == Overlay::System);
+            let label = text(label)
+                .size(16.5 * u)
+                .font(if active { BOLD } else { REGULAR })
+                .color(if active { FIELD } else { LABEL });
+            tabs = tabs.push(
+                button(
+                    container(label)
+                        .padding(iced::Padding::ZERO.top(1.6 * u))
+                        .center(Fill),
+                )
+                .padding(0)
+                .width(Fill)
+                .height(Fill)
+                .on_press(match (self.overlay, target) {
+                    (Overlay::Off, Overlay::Off) => Message::Navigate(Action::Close),
+                    (Overlay::Cores, Overlay::Cores) => Message::Performance(Overlay::System),
+                    _ => Message::Performance(target),
+                })
+                .style(move |_, _| button::Style {
+                    background: active.then_some(Color::WHITE.into()),
+                    border: border::rounded(8.0 * u),
+                    ..Default::default()
+                }),
+            );
+        }
+        container(tabs).style(move |_| surface(PANEL, 5.5 * u))
+    }
+
+    fn pager(self) -> Tile<'static> {
+        let u = self.u;
+        let dot = |target| {
+            let active = self.overlay == target;
+            let diameter = if active { 11.0 * u } else { 8.0 * u };
+            let mark = container(Space::new(diameter, diameter))
+                .style(move |_| surface(if active { Color::WHITE } else { LABEL }, diameter));
+            button(container(mark).center(Fill))
+                .padding(0)
+                .width(18.0 * u)
+                .height(22.0 * u)
+                .on_press(Message::Performance(target))
+                .style(|_, _| button::Style::default())
+        };
+        container(row![dot(Overlay::Cores), dot(Overlay::System)])
+            .style(move |_| surface(PANEL, 8.0 * u))
+            .into()
+    }
+
+    fn sizes(self) -> (f32, f32, f32) {
+        match self.overlay {
+            Overlay::Fps => (27.5, 85.5, 22.0),
+            Overlay::Summary => (11.0, 22.5, 11.0),
+            Overlay::Cores => (6.6, 11.5, 8.0),
+            _ => (8.3, 19.5, 8.5),
+        }
+    }
+
+    fn label(self, value: impl Into<String>) -> Tile<'static> {
+        let px = self.sizes().0 * self.u;
+        text(value.into())
+            .font(REGULAR)
+            .size(px)
+            .line_height(iced::Pixels(1.4 * px))
+            .color(LABEL)
+            .into()
+    }
+
+    fn value(self, value: Option<String>) -> Tile<'static> {
+        let px = self.sizes().1 * self.u;
+        text(value.unwrap_or_else(|| "-".into()))
+            .size(px)
+            .font(BOLD)
+            .line_height(iced::Pixels(if self.overlay == Overlay::Fps {
+                px
+            } else {
+                1.16 * px
+            }))
+            .wrapping(text::Wrapping::None)
+            .color(VALUE)
+            .into()
+    }
+
+    fn card<'a>(self, body: impl Into<Tile<'a>>, color: Color, width: Length) -> Tile<'a> {
+        let (.., inset) = self.sizes();
+        container(body)
+            .padding(
+                iced::Padding::ZERO
+                    .left(inset * self.u)
+                    .right(inset * self.u)
+                    .top(
+                        match self.overlay {
+                            Overlay::Fps => 7.0,
+                            Overlay::Summary => 4.0,
+                            Overlay::Cores => 1.8,
+                            _ => 3.4,
+                        } * self.u,
+                    ),
+            )
+            .width(width)
+            .height(Fill)
+            .align_y(Vertical::Center)
+            .clip(true)
+            .style(move |_| surface(color, 5.5 * self.u))
+            .into()
+    }
+
+    fn tile(self, label: &str, value: Option<String>) -> Tile<'static> {
+        self.portion(label, value, 100)
+    }
+
+    fn wide(self, label: &str, value: Option<String>) -> Tile<'static> {
+        self.portion(
+            label,
+            value,
+            if self.overlay == Overlay::Cores {
+                212
+            } else {
+                171
+            },
+        )
+    }
+
+    fn portion(self, label: &str, value: Option<String>, width: u16) -> Tile<'static> {
+        self.card(
+            column![self.label(label), self.value(value)],
+            PANEL,
+            FillPortion(width),
+        )
+    }
+
+    fn frametime(self, pacing: Option<&Pacing>) -> Tile<'_> {
+        let compact = self.overlay == Overlay::Cores;
+        let summary = self.overlay == Overlay::Summary;
+        let (label, size, pad) = self.sizes();
+        let ms = pacing
+            .and_then(|p| p.frame_ms)
+            .map(|v| format!("{v:.1} ms"));
+        let mut contents =
+            row![container(column![self.label("Frametime"), self.value(ms)]).center_y(Fill)]
+                .align_y(Vertical::Center);
+        if !summary {
+            let mut readouts = row![].spacing(8.0 * self.u);
+            let frames = pacing
+                .into_iter()
+                .flat_map(|p| p.history.iter().filter_map(|s| s.ms));
+            for (caption, value) in [
+                ("min", frames.clone().reduce(f32::min)),
+                ("max", frames.reduce(f32::max)),
+            ] {
+                readouts = readouts.push(column![
+                    text(caption)
+                        .font(REGULAR)
+                        .color(LABEL)
+                        .size(label * 0.8 * self.u),
+                    text(value.map_or_else(|| "-".into(), |v| format!("{v:.1}")))
+                        .font(REGULAR)
+                        .size(if compact {
+                            11.0 * self.u
+                        } else {
+                            size * 0.59 * self.u
+                        })
+                        .color(VALUE)
+                ]);
+            }
+            contents =
+                contents
+                    .push(container(readouts).padding(
+                        iced::Padding::ZERO.top(if compact { 1.0 } else { 7.0 } * self.u),
+                    ));
+        }
+        if let Some(pacing) = pacing {
+            let trace = chart::chart(pacing, self.u);
+            contents = contents.push(
+                container(trace)
+                    .height(Fill)
+                    .width(Fill)
+                    .align_y(Vertical::Bottom)
+                    .padding(iced::Padding::ZERO.bottom(pad * self.u)),
+            );
+        }
+        self.card(
+            contents.spacing(8.0 * self.u).height(Fill),
+            PANEL,
+            FillPortion(if summary { 210 } else { 314 }),
+        )
+    }
+}
+
+fn surface(color: Color, radius: f32) -> container::Style {
+    container::Style {
+        background: Some(color.into()),
+        border: border::rounded(radius),
+        ..Default::default()
+    }
+}
+
+fn percent(v: Option<f32>) -> Option<String> {
+    v.map(|n| format!("{n:.0}%"))
+}
+fn clock(v: Option<f32>) -> Option<String> {
+    v.map(|n| format!("{n:.0} MHz"))
+}
+fn temperature(v: Option<f32>) -> Option<String> {
+    v.map(|n| format!("{n:.0} °C"))
+}
+fn gib(v: f32) -> String {
+    format!("{v:.1} GiB")
+}
+fn rate(v: f32) -> String {
+    if v >= 1000.0 {
+        format!("{:.1} MB/s", v / 1000.0)
+    } else {
+        format!("{v:.0} KB/s")
+    }
 }

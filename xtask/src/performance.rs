@@ -1,6 +1,6 @@
 use super::{
-    capture, cleanup, expect_title, launch_with_backend, read_stamp, root, window_id,
-    write_selection, xdotool,
+    capture, cleanup, expect_title, launch_with_backend, near, png_pixel, read_stamp, root,
+    window_id, write_selection, xdotool,
 };
 use armada_view_core::{THOR_BOTTOM_HEIGHT, THOR_BOTTOM_WIDTH};
 use std::fs::{self, File};
@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 pub(super) fn preview(backend: &str) -> Result<(), String> {
-    launch_with_backend("artwork-missing", backend)?;
+    launch_with_backend("ambient-mode", backend)?;
     let result = capture_preview();
     let cleaned = cleanup();
     result.and(cleaned)
@@ -56,6 +56,7 @@ fn capture_preview() -> Result<(), String> {
     fs::create_dir_all(&evidence).map_err(|err| err.to_string())?;
     click(542.0, THOR_BOTTOM_HEIGHT - 84.0)?;
     let title = expect_title(&stamp.display, "Armada View - Performance")?;
+    click(620.0, 104.0)?;
     let path = log_dir.join("preview.csv");
     for _ in 0..3 {
         let mut log = File::create(&path).map_err(|err| err.to_string())?;
@@ -78,18 +79,35 @@ fn capture_preview() -> Result<(), String> {
         capture(&stamp, &evidence, "performance", &title)?;
         let pixels = Command::new("convert")
             .arg(&screenshot)
-            .args(["-crop", "1000x230+80+532", "-depth", "8", "rgb:-"])
+            .args(["-crop", "460x105+741+355", "-depth", "8", "rgb:-"])
             .output()
             .map_err(|err| err.to_string())?;
         if pixels.status.success()
             && pixels
                 .stdout
                 .chunks_exact(3)
-                .filter(|rgb| rgb[0] < 170 && rgb[1] > 185 && rgb[2] > 150 && rgb[1] > rgb[2])
+                .filter(|rgb| rgb[0] < 80 && rgb[2] > 140 && rgb[2].saturating_sub(rgb[1]) > 35)
                 .count()
                 > 100
         {
             println!("Preview screenshot at {}", screenshot.display());
+            click(1090.0, 100.0)?;
+            thread::sleep(super::ambient::TIMEOUT + Duration::from_secs(1));
+            expect_title(&stamp.display, "Armada View - Performance")?;
+            capture(&stamp, &evidence, "cores-idle", &title)?;
+            click(650.0, 1005.0)?;
+            capture(&stamp, &evidence, "system", &title)?;
+            for (page, active_x, inactive_x) in [("cores-idle", 590, 650), ("system", 650, 590)] {
+                let image = evidence.join(format!("{page}.png"));
+                if !near(png_pixel(&image, active_x, 1005)?, [255; 3])
+                    || !near(png_pixel(&image, inactive_x, 1005)?, [146, 151, 156])
+                {
+                    return Err(format!("unexpected page indicator on {page}"));
+                }
+            }
+            click(148.0, 100.0)?;
+            click(600.0, 570.0)?;
+            expect_title(&stamp.display, "Armada View - 424242 no art")?;
             return Ok(());
         }
     }

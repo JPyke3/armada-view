@@ -18,7 +18,6 @@ pub(super) struct Processor {
     pub load: Option<f32>,
     pub mhz: Option<f32>,
     pub temp_c: Option<f32>,
-    pub watts: Option<f32>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -40,9 +39,22 @@ pub(super) enum GpuMemory {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Device {
     pub cpu: Processor,
-    pub cpu_clock_is_policy_max: bool,
+    pub cores: [Option<Core>; 8],
+    pub traffic: Option<Traffic>,
     pub gpu: Processor,
     pub memory: Memory,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Core {
+    pub load: Option<f32>,
+    pub mhz: Option<f32>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Traffic {
+    pub down: f32,
+    pub up: f32,
 }
 
 pub(super) struct FrameSample {
@@ -51,17 +63,11 @@ pub(super) struct FrameSample {
 }
 
 pub(super) struct Pacing {
-    pub now: Instant,
     pub fps: Option<f32>,
     pub frame_ms: Option<f32>,
-    pub limit: Option<u16>,
-    pub tail: Option<FrameTail>,
+    pub refresh_hz: Option<u16>,
+    pub upscaler: Option<&'static str>,
     pub history: Vec<FrameSample>,
-}
-
-pub(super) struct FrameTail {
-    pub low_fps: f32,
-    pub p99_ms: f32,
 }
 
 #[derive(Default)]
@@ -81,6 +87,8 @@ pub(super) struct Telemetry {
     samples: std::collections::HashMap<PathBuf, SampleStamp>,
     relay_dir: Option<PathBuf>,
     cpu: CpuWindow,
+    cores: [CpuWindow; 8],
+    network: Network,
     sensors: Option<Sensors>,
 }
 
@@ -96,6 +104,8 @@ impl Default for Telemetry {
                 configured_dir("XDG_RUNTIME_DIR").map(|runtime| runtime.join("armada-view-frames"))
             }),
             cpu: CpuWindow::default(),
+            cores: Default::default(),
+            network: Default::default(),
             sensors: None,
         }
     }
@@ -110,6 +120,8 @@ fn configured_dir(name: &str) -> Option<PathBuf> {
 impl Telemetry {
     pub(super) fn reset(&mut self) {
         self.cpu = CpuWindow::default();
+        self.cores = Default::default();
+        self.network = Network::default();
     }
 
     pub(super) fn read(&mut self, now: Instant, game: Option<Game>) -> (Device, Option<Pacing>) {
@@ -130,13 +142,28 @@ impl Telemetry {
             })
             .or(csv);
 
-        let next = fs::read_to_string("/proc/stat")
-            .ok()
-            .and_then(|contents| CpuTime::parse(&contents));
+        let stat = fs::read_to_string("/proc/stat").unwrap_or_default();
+        let next = CpuTime::parse(&stat);
         let cpu_load = self.cpu.sample(now, next);
         if next.is_some() {
             device.cpu.load = cpu_load;
         }
+        for line in stat.lines() {
+            let Some((index, ticks)) = line.strip_prefix("cpu").and_then(|s| s.split_once(' '))
+            else {
+                continue;
+            };
+            let Ok(i) = index.parse::<usize>() else {
+                continue;
+            };
+            if let Some(core) = self.cores.get_mut(i) {
+                device.cores[i] = Some(Core {
+                    load: core.sample(now, CpuTime::ticks(ticks.split_whitespace())),
+                    mhz: None,
+                });
+            }
+        }
+        device.traffic = self.network.read(now);
 
         self.sensors
             .get_or_insert_with(Sensors::discover)
@@ -204,7 +231,6 @@ fn read_relay(root: &Path, now: Instant, game: Game) -> Option<(Pacing, Option<f
     let frames = consecutive(&pacing.history);
     frames.last()?.ms?;
     pacing.fps = pacing.fps.or_else(|| relay_fps(frames));
-    pacing.tail = frame_tail(frames);
     Some((pacing, device.memory.game_rss))
 }
 
@@ -216,22 +242,6 @@ fn consecutive(history: &[FrameSample]) -> &[FrameSample] {
         older.ms.is_none() || (receive_ms - ms).abs() > (ms * 0.5).max(2.0)
     });
     &history[gap.map_or(0, |i| i + 1)..]
-}
-
-fn frame_tail(run: &[FrameSample]) -> Option<FrameTail> {
-    if run.len() < 100 {
-        return None;
-    }
-    let mut ms = run
-        .iter()
-        .map(|frame| frame.ms)
-        .collect::<Option<Vec<_>>>()?;
-    ms.sort_unstable_by(f32::total_cmp);
-    let slowest = &ms[ms.len() - ms.len().div_ceil(100)..];
-    Some(FrameTail {
-        low_fps: 1_000.0 * slowest.len() as f32 / slowest.iter().sum::<f32>(),
-        p99_ms: ms[(ms.len() * 99).div_ceil(100) - 1],
-    })
 }
 
 fn relay_fps(history: &[FrameSample]) -> Option<f32> {
@@ -368,16 +378,20 @@ fn read_log(
             history.reverse();
         }
         Some(Pacing {
-            now,
             fps,
             frame_ms,
-            limit: match source {
-                Source::MangoHud(_) => None,
-                Source::Gamescope => value("fps_limit")
-                    .and_then(|s| s.parse().ok())
-                    .filter(|fps| (1..=1000).contains(fps)),
+            refresh_hz: value("display_refresh")
+                .and_then(|s| s.parse().ok())
+                .filter(|hz| (1..=1000).contains(hz)),
+            upscaler: match value("upscaler") {
+                Some("0") => Some("OFF"),
+                Some("1") => Some("Nearest"),
+                Some("2") => Some("FSR"),
+                Some("3") => Some("NIS"),
+                Some("4") => Some("Pixel"),
+                Some("5") => Some("SGSR"),
+                _ => None,
             },
-            tail: None,
             history,
         })
     } else {
@@ -410,15 +424,14 @@ fn logged_device<'a>(field: impl Fn(&str) -> Option<&'a str>) -> Device {
             load: positive("cpu_load", 100.0),
             mhz: positive("cpu_mhz", 20_000.0),
             temp_c: temp("cpu_temp"),
-            watts: positive("cpu_power", 1_000.0),
         },
         gpu: Processor {
             load: positive("gpu_load", 100.0),
             mhz: positive("gpu_core_clock", 20_000.0),
             temp_c: temp("gpu_temp"),
-            watts: positive("gpu_power", 1_000.0),
         },
-        cpu_clock_is_policy_max: false,
+        cores: Default::default(),
+        traffic: None,
         memory: Memory {
             ram_used: memory("ram_used"),
             game_rss: positive("process_rss", 65_536.0),
@@ -432,6 +445,52 @@ fn logged_device<'a>(field: impl Fn(&str) -> Option<&'a str>) -> Device {
 pub(super) fn bounded(value: &str, min: f32, max: f32) -> Option<f32> {
     let value = value.parse::<f32>().ok()?;
     (min..=max).contains(&value).then_some(value)
+}
+
+#[derive(Default)]
+struct Network {
+    previous: Option<(Instant, u64, u64)>,
+    rate: Option<Traffic>,
+}
+
+impl Network {
+    fn read(&mut self, now: Instant) -> Option<Traffic> {
+        if self
+            .previous
+            .is_some_and(|(then, ..)| now.saturating_duration_since(then) < Duration::from_secs(1))
+        {
+            return self.rate;
+        }
+        let counters = fs::read_to_string("/proc/net/dev").ok()?;
+        self.rate = self.sample(now, &counters);
+        self.rate
+    }
+
+    fn sample(&mut self, now: Instant, input: &str) -> Option<Traffic> {
+        let (rx, tx) = input
+            .lines()
+            .filter_map(|line| {
+                let (name, bytes) = line.split_once(':')?;
+                if name.trim() == "lo" {
+                    return None;
+                }
+                let mut fields = bytes.split_whitespace();
+                Some((
+                    fields.next()?.parse::<u64>().ok()?,
+                    fields.nth(7)?.parse::<u64>().ok()?,
+                ))
+            })
+            .reduce(|(rx, tx), (a, b)| (rx.saturating_add(a), tx.saturating_add(b)))?;
+        let (then, old_rx, old_tx) = self.previous.replace((now, rx, tx))?;
+        let seconds = now.saturating_duration_since(then).as_secs_f32();
+        if seconds == 0.0 || seconds > 3.0 {
+            return None;
+        }
+        Some(Traffic {
+            down: rx.checked_sub(old_rx)? as f32 / seconds / 1000.0,
+            up: tx.checked_sub(old_tx)? as f32 / seconds / 1000.0,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -477,6 +536,10 @@ impl CpuTime {
         if fields.next()? != "cpu" {
             return None;
         }
+        Self::ticks(fields)
+    }
+
+    fn ticks<'a>(fields: impl Iterator<Item = &'a str>) -> Option<Self> {
         let mut total = 0u64;
         let mut idle = 0u64;
         let mut count = 0;
@@ -564,7 +627,6 @@ mod tests {
         let pacing = pacing.unwrap();
         assert_eq!(pacing.fps, Some(60.0));
         assert_eq!(pacing.frame_ms, Some(16.7));
-        assert_eq!(device.gpu.watts, Some(4.2));
         assert_eq!(device.cpu.mhz, Some(2400.0));
         assert_eq!(device.memory.game_rss, Some(2.4));
     }
@@ -596,7 +658,6 @@ mod tests {
             from_csv("fps,frametime,gpu_load,cpu_power,swap_used\nNaN,0,0,0,0\n").unwrap();
         assert!(pacing.is_none());
         assert_eq!(device.gpu.load, None);
-        assert_eq!(device.cpu.watts, None);
         assert_eq!(device.memory.swap_used, Some(0.0));
     }
 
@@ -625,6 +686,8 @@ mod tests {
             log_dir: Some(log_dir),
             relay_dir: Some(relay_dir),
             cpu: CpuWindow::default(),
+            cores: Default::default(),
+            network: Default::default(),
             sensors: None,
         };
         let (device, frame) = telemetry.read(Instant::now(), Some(game));
@@ -652,7 +715,7 @@ mod tests {
 
     #[test]
     fn wake_excludes_the_frame_that_spanned_sleep_but_keeps_game_stalls() {
-        use crate::performance::{Performance, Section};
+        use crate::performance::{Overlay, Performance};
 
         let root = std::env::temp_dir().join(format!("armada-view-wake-{}", std::process::id()));
         let path = root.join("620/gamescope.csv");
@@ -665,10 +728,10 @@ mod tests {
         let now = Instant::now();
         let mut panel = Performance::default();
         panel.set_game(Some(620));
-        panel.select(Section::Memory);
+        panel.select(Overlay::System);
         panel.poll(now - Duration::from_secs(2), false);
         panel.resume(now - Duration::from_millis(500));
-        assert_eq!(panel.section, Section::Memory);
+        assert_eq!(panel.overlay, Overlay::System);
         let (frame, _) = read_relay(&root, now, panel.game.unwrap()).unwrap();
         assert_eq!(frame.history.len(), 2);
         assert_eq!(frame.history[1].ms, Some(250.0));
@@ -676,54 +739,38 @@ mod tests {
     }
 
     #[test]
-    fn only_a_continuous_game_relay_reports_percentiles_and_a_limit() {
-        use std::fmt::Write;
-        let root = std::env::temp_dir().join(format!("armada-view-tail-{}", std::process::id()));
-        let path = root.join("620/gamescope.csv");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut csv = String::from("fps,frametime,elapsed,fps_limit\n");
-        let mut elapsed = 0_u64;
-        let game = Game {
-            id: 620,
-            since: Instant::now() - WINDOW,
-        };
-        for i in 1..=200 {
-            let ms = match i {
-                100 => 40,
-                199 => 25,
-                200 => 60,
-                _ => 16,
-            };
-            elapsed += ms * 1_000_000;
-            writeln!(csv, ",{ms},{elapsed},60").unwrap();
-            if matches!(i, 99 | 100 | 200) {
-                fs::write(&path, &csv).unwrap();
-                let (frame, rss) = read_relay(&root, Instant::now(), game).unwrap();
-                assert_eq!(rss, None);
-                assert_eq!(frame.limit, Some(60));
-                match i {
-                    99 => assert!(frame.tail.is_none()),
-                    100 => {
-                        let tail = frame.tail.unwrap();
-                        assert_eq!(tail.p99_ms, 16.0);
-                        assert_eq!(tail.low_fps, 25.0);
-                    }
-                    _ => {
-                        let tail = frame.tail.unwrap();
-                        assert_eq!(tail.p99_ms, 25.0);
-                        assert_eq!(tail.low_fps, 20.0);
-                    }
-                }
-            }
+    fn display_metadata_follows_the_latest_frame_and_accepts_older_exporters() {
+        let sample = |row: &str| from_csv(row).unwrap().1.unwrap();
+        let frame = sample("fps,frametime,display_refresh,upscaler\n60,16.7,60,2\n60,16.7,120,5\n");
+        assert_eq!(frame.refresh_hz, Some(120));
+        assert_eq!(frame.upscaler, Some("SGSR"));
+        for frame in [
+            sample("fps,frametime\n60,16.7\n"),
+            sample("fps,frametime,display_refresh,upscaler\n60,16.7,0,-1\n"),
+        ] {
+            assert_eq!(frame.refresh_hz, None);
+            assert_eq!(frame.upscaler, None);
         }
-        let periodic = from_csv(&csv).unwrap().1.unwrap();
-        assert!(periodic.limit.is_none() && periodic.tail.is_none());
-        assert!(read_relay(&root, Instant::now(), Game { id: 42, ..game }).is_none());
-        writeln!(csv, ",16,{},0", elapsed + 1_000_000_000).unwrap();
-        fs::write(&path, csv).unwrap();
-        let (after_gap, _) = read_relay(&root, Instant::now(), game).unwrap();
-        assert!(after_gap.tail.is_none() && after_gap.limit.is_none());
-        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn traffic_ignores_loopback_and_discards_counter_resets() {
+        let mut network = Network::default();
+        let now = Instant::now();
+        assert!(network
+            .sample(now, "wlan0: 1000 0 0 0 0 0 0 0 10")
+            .is_none());
+        let reading = network
+            .sample(
+                now + Duration::from_secs(2),
+                "lo: 99999 0 0 0 0 0 0 0 99\nwlan0: 29000 0 0 0 0 0 0 0 2010",
+            )
+            .unwrap();
+        assert_eq!(reading.down, 14.0);
+        assert_eq!(reading.up, 1.0);
+        assert!(network
+            .sample(now + Duration::from_secs(3), "wlan0: 1 0 0 0 0 0 0 0 2")
+            .is_none());
     }
 
     #[test]

@@ -58,6 +58,10 @@ fn main() -> iced::Result {
         print!("{}", include_str!("../assets/lucide/LICENSE"));
         return Ok(());
     }
+    if std::env::args_os().nth(1).as_deref() == Some("--font-license".as_ref()) {
+        print!("{}", include_str!("../assets/nunito-sans/OFL.txt"));
+        return Ok(());
+    }
     let windowed = std::env::var("ARMADA_VIEW_WINDOWED").as_deref() == Ok("1");
     let desktop_scale = if windowed { 0.5 } else { 1.0 };
     let fallback_size = Size::new(THOR_BOTTOM_WIDTH, THOR_BOTTOM_HEIGHT);
@@ -83,6 +87,8 @@ fn main() -> iced::Result {
         ),
     };
     iced::application(Shell::title, Shell::update, Shell::view)
+        .font(include_bytes!("../assets/nunito-sans/Regular.ttf").as_slice())
+        .font(include_bytes!("../assets/nunito-sans/Bold.ttf").as_slice())
         .theme(|_| Theme::Dark)
         .style(Shell::style)
         .window_size(iced::Size::new(
@@ -301,7 +307,13 @@ impl Shell {
                 state.animate_settings_page(previous);
                 return task;
             }
-            Message::Performance(section) => state.performance.select(section),
+            Message::Performance(overlay) if state.navigation.screen() == Screen::Performance => {
+                state.performance.select(overlay);
+                state.performance.poll(
+                    Instant::now(),
+                    visible(&state.host) == VisiblePhase::Presenting,
+                );
+            }
             Message::Navigate(action)
                 if visible(&state.host) == VisiblePhase::Presenting && !state.idle.is_ambient() =>
             {
@@ -397,9 +409,6 @@ impl Shell {
             if previous == Screen::Settings {
                 self.control.close();
             }
-            if current == Screen::Performance {
-                self.performance.select(performance::Section::Frame);
-            }
             self.performance.poll(now, current == Screen::Performance);
             self.idle.interact(now);
         }
@@ -477,14 +486,7 @@ impl Shell {
         let sheet = match screen {
             Screen::Game => None,
             Screen::Apps => Some(state.apps.view(size.width)),
-            Screen::Performance => Some(performance::performance(
-                &state.performance,
-                size,
-                state
-                    .running_game
-                    .as_ref()
-                    .and_then(|(_, name)| name.as_ref().map(GameName::as_str)),
-            )),
+            Screen::Performance => return controls(state.performance.view(size)),
             Screen::Settings => Some(state.control.view(
                 host,
                 state.window_size,
@@ -879,7 +881,7 @@ enum Message {
     Apps(apps::Action),
     SessionUi(session_ui::Action),
     Control(screens::Action),
-    Performance(performance::Section),
+    Performance(performance::Overlay),
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {

@@ -3,29 +3,8 @@ use std::fs;
 #[derive(Clone, Copy, Default)]
 pub(super) struct Battery {
     pub percent: Option<u8>,
-    pub status: Option<Status>,
     pub discharge_w: Option<f32>,
     pub remaining_s: Option<u64>,
-    pub temp_c: Option<f32>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Status {
-    Charging,
-    Discharging,
-    Full,
-    NotCharging,
-}
-
-impl Status {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Charging => "Charging",
-            Self::Discharging => "Discharging",
-            Self::Full => "Full",
-            Self::NotCharging => "Not charging",
-        }
-    }
 }
 
 pub fn read_battery_percent() -> Option<u8> {
@@ -74,14 +53,7 @@ impl Battery {
             }
             None
         });
-        let status = match field("STATUS") {
-            Some("Charging") => Some(Status::Charging),
-            Some("Discharging") => Some(Status::Discharging),
-            Some("Full") => Some(Status::Full),
-            Some("Not charging") => Some(Status::NotCharging),
-            _ => None,
-        };
-        let (discharge_w, remaining_s) = if status == Some(Status::Discharging) {
+        let (discharge_w, remaining_s) = if field("STATUS") == Some("Discharging") {
             let power = number("POWER_NOW")
                 .map(|micro_watts| micro_watts.unsigned_abs() as f32 / 1_000_000.0)
                 .or_else(|| {
@@ -98,12 +70,8 @@ impl Battery {
         };
         Some(Self {
             percent,
-            status,
             discharge_w,
             remaining_s,
-            temp_c: number("TEMP")
-                .filter(|temp| (-500..=1500).contains(temp))
-                .map(|temp| temp as f32 / 10.0),
         })
     }
 }
@@ -122,7 +90,6 @@ mod tests {
         .unwrap();
         assert_eq!(battery.percent, Some(72));
         assert_eq!(battery.discharge_w, Some(8.4));
-        assert_eq!(battery.temp_c, Some(34.0));
         assert_eq!(battery.remaining_s, None);
     }
 

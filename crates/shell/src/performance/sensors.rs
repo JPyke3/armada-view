@@ -16,6 +16,7 @@ pub(super) struct Sensors {
 #[derive(Clone, Copy)]
 struct Readings {
     cpu_mhz: Option<f32>,
+    clocks: [Option<f32>; 8],
     cpu_c: Option<f32>,
     gpu_load: Option<f32>,
     gpu_mhz: Option<f32>,
@@ -66,6 +67,12 @@ impl Sensors {
             _ => {
                 let values = Readings {
                     cpu_mhz: highest(&self.cpu_clocks, 1.0, 20_000_000.0).map(|khz| khz / 1_000.0),
+                    clocks: std::array::from_fn(|i| {
+                        device.cores[i]?;
+                        let path =
+                            format!("/sys/devices/system/cpu/cpu{i}/cpufreq/scaling_cur_freq");
+                        read_number(Path::new(&path), 1.0, 20_000_000.0).map(|khz| khz / 1_000.0)
+                    }),
                     cpu_c: hottest(&self.cpu_temps),
                     gpu_load: self.gpu.load(),
                     gpu_mhz: self.gpu.clock_mhz(),
@@ -75,7 +82,11 @@ impl Sensors {
                 values
             }
         };
-        device.cpu_clock_is_policy_max = values.cpu_mhz.is_some();
+        for (core, clock) in device.cores.iter_mut().zip(values.clocks) {
+            if let Some(core) = core {
+                core.mhz = clock;
+            }
+        }
         device.cpu.mhz = values.cpu_mhz.or(device.cpu.mhz);
         device.cpu.temp_c = values.cpu_c.or(device.cpu.temp_c);
         device.gpu.load = values.gpu_load.or(device.gpu.load);
