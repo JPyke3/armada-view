@@ -2,6 +2,7 @@ use crate::apps::launch::{self, Failure};
 use crate::session_bar::{self, Bar};
 use crate::session_host::{Connection, Window};
 use crate::session_ui::Action;
+use iced::futures::channel::mpsc::UnboundedSender;
 use iced::widget::image;
 use std::collections::VecDeque;
 use std::fs;
@@ -34,9 +35,11 @@ pub(super) struct App {
 #[derive(Clone, Debug, Default)]
 pub(super) struct Frame {
     pub mode: Mode,
+    pub pending: Option<Instant>,
     pub apps: Vec<App>,
 }
 
+#[derive(Debug, Clone)]
 pub(super) enum Event {
     Disconnected,
     Frame(Frame),
@@ -45,13 +48,13 @@ pub(super) enum Event {
 
 pub(super) struct Sessions {
     requests: Sender<Request>,
-    events: Receiver<Event>,
 }
 
 enum Request {
     Launch(String),
     Action(Action),
     Presenting(bool),
+    Drawn(Instant),
     Stop,
 }
 
@@ -60,9 +63,9 @@ impl Sessions {
         wm: Connection,
         pixels: (u32, u32),
         logical: iced::Size,
+        outgoing: UnboundedSender<Event>,
     ) -> io::Result<Self> {
         let (requests, incoming) = mpsc::channel();
-        let (outgoing, events) = mpsc::channel();
         let from_bar = requests.clone();
         let bar = Bar::start(wm.wayland(), pixels, move |action| {
             let action = match action {
@@ -74,7 +77,7 @@ impl Sessions {
         thread::Builder::new()
             .name("app-sessions".into())
             .spawn(move || Worker::new(wm, bar, outgoing, logical).run(incoming))?;
-        Ok(Self { requests, events })
+        Ok(Self { requests })
     }
 
     pub(super) fn launch(&self, desktop_id: String) -> Result<(), Failure> {
@@ -91,8 +94,8 @@ impl Sessions {
         let _ = self.requests.send(Request::Presenting(presenting));
     }
 
-    pub(super) fn events(&self) -> Vec<Event> {
-        self.events.try_iter().collect()
+    pub(super) fn drawn(&self, pending: Instant) {
+        let _ = self.requests.send(Request::Drawn(pending));
     }
 }
 
@@ -137,8 +140,9 @@ struct Worker {
     app_scale: f32,
     wm: Connection,
     bar: Bar,
-    events: Sender<Event>,
+    events: UnboundedSender<Event>,
     mode: Mode,
+    pending: Option<Instant>,
     shell: Option<u64>,
     sessions: Vec<Session>,
     starting: Option<Starting>,
@@ -150,13 +154,14 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(wm: Connection, bar: Bar, events: Sender<Event>, logical: iced::Size) -> Self {
+    fn new(wm: Connection, bar: Bar, events: UnboundedSender<Event>, logical: iced::Size) -> Self {
         Self {
             app_scale: launch::app_scale(logical),
             wm,
             bar,
             events,
             mode: Mode::Home,
+            pending: None,
             shell: None,
             sessions: Vec::new(),
             starting: None,
@@ -173,7 +178,13 @@ impl Worker {
             let result = match incoming.recv_timeout(CHECK_INTERVAL) {
                 Ok(Request::Launch(id)) => self.launch(id),
                 Ok(Request::Action(action)) => self.action(action),
+                Ok(Request::Drawn(pending)) if self.pending == Some(pending) => {
+                    self.pending = None;
+                    self.shell.map_or(Ok(()), |shell| self.wm.present(shell, 0))
+                }
+                Ok(Request::Drawn(_)) => continue,
                 Ok(Request::Presenting(presenting)) => {
+                    self.pending = None;
                     self.presenting = presenting;
                     if presenting {
                         self.refresh().and_then(|()| self.show(self.mode))
@@ -208,7 +219,7 @@ impl Worker {
                     match Connection::connect(self.wm.wayland()) {
                         Ok(wm) => self.wm = wm,
                         Err(_) => {
-                            let _ = self.events.send(Event::Disconnected);
+                            let _ = self.events.unbounded_send(Event::Disconnected);
                             return;
                         }
                     }
@@ -218,8 +229,9 @@ impl Worker {
     }
 
     fn publish(&self) {
-        let _ = self.events.send(Event::Frame(Frame {
+        let _ = self.events.unbounded_send(Event::Frame(Frame {
             mode: self.mode,
+            pending: self.pending,
             apps: self
                 .sessions
                 .iter()
@@ -229,7 +241,9 @@ impl Worker {
     }
 
     fn report(&self, desktop_id: String, result: Result<(), Failure>) {
-        let _ = self.events.send(Event::LaunchStatus(desktop_id, result));
+        let _ = self
+            .events
+            .unbounded_send(Event::LaunchStatus(desktop_id, result));
     }
 
     fn launch(&mut self, desktop_id: String) -> io::Result<()> {
@@ -513,7 +527,6 @@ impl Worker {
     fn show(&mut self, mode: Mode) -> io::Result<()> {
         if let Mode::App(old) = self.mode {
             if !matches!(mode, Mode::App(id) if id == old) {
-                self.bar.set_visible(false);
                 let focused_in_app = self.find(old).is_some_and(|app| {
                     self.wm.windows().is_ok_and(|windows| {
                         windows
@@ -531,23 +544,21 @@ impl Worker {
                 }
             }
         }
-        let (target, reserved_bottom) = match mode {
-            Mode::App(id) => (
-                self.find(id).map(|session| session.front.id),
-                self.bar.height(),
-            ),
-            Mode::Home | Mode::Overview(_) => (self.shell, 0),
-        };
-        if let Some(window) = target {
-            if let Err(err) = self.wm.present(window, reserved_bottom) {
-                self.bar
-                    .set_visible(self.presenting && matches!(self.mode, Mode::App(_)));
-                return Err(err);
-            }
+        let leaving_app = matches!(self.mode, Mode::App(_)) || self.pending.is_some();
+        if let Mode::App(id) = mode {
+            let Some(window) = self.find(id).map(|app| app.front.id) else {
+                return Ok(());
+            };
+            self.bar.set_visible(self.presenting);
+            self.wm.present(window, self.bar.height())?;
+            self.pending = None;
+        } else if leaving_app && self.presenting {
+            // Gamescope displays the shell's last committed buffer as soon as it gets focus.
+            self.pending = Some(Instant::now());
+        } else if let Some(shell) = self.shell {
+            self.wm.present(shell, 0)?;
         }
         self.mode = mode;
-        self.bar
-            .set_visible(self.presenting && matches!(mode, Mode::App(_)));
         self.publish();
         Ok(())
     }
@@ -569,13 +580,9 @@ impl Worker {
                     Mode::Overview(id) => Mode::App(id),
                 })
             }
-            Action::Browse(step) => {
-                if let Mode::Overview(selected) = self.mode {
-                    if let Some(id) = browse(self.sessions.iter().map(|s| s.app.id), selected, step)
-                    {
-                        self.mode = Mode::Overview(id);
-                        self.publish();
-                    }
+            Action::Select(id) => {
+                if matches!(self.mode, Mode::Overview(_)) && self.find(id).is_some() {
+                    self.mode = Mode::Overview(id);
                 }
                 Ok(())
             }
@@ -637,12 +644,6 @@ fn mode_with_live_apps(mode: Mode, mut ids: impl Iterator<Item = u64>) -> Mode {
     }
 }
 
-fn browse(ids: impl Iterator<Item = u64>, selected: u64, step: i32) -> Option<u64> {
-    let ids: Vec<_> = ids.collect();
-    let index = ids.iter().position(|&id| id == selected)?;
-    ids.get(index.checked_add_signed(step as isize)?).copied()
-}
-
 pub(crate) fn process_token(pid: u32) -> Option<String> {
     let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
     environ
@@ -697,13 +698,5 @@ mod tests {
             mode_with_live_apps(Mode::App(5), [7].into_iter()),
             Mode::Home
         );
-    }
-
-    #[test]
-    fn arrows_browse_live_app_order_and_stop_at_the_ends() {
-        assert_eq!(browse([3, 7, 9].into_iter(), 7, -1), Some(3));
-        assert_eq!(browse([3, 7, 9].into_iter(), 7, 1), Some(9));
-        assert_eq!(browse([3, 7, 9].into_iter(), 3, -1), None);
-        assert_eq!(browse([3, 7, 9].into_iter(), 9, 1), None);
     }
 }

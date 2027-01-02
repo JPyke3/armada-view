@@ -7,19 +7,16 @@ use std::cell::Cell;
 
 pub(crate) fn single_contact<'a, Message: 'a>(
     controls: Element<'a, Message>,
-    simulate_touch: bool,
     software_renderer: &'a Cell<bool>,
 ) -> Element<'a, Message> {
     Element::new(SingleContact {
         controls,
-        simulate_touch,
         software_renderer,
     })
 }
 
 struct SingleContact<'a, Message> {
     controls: Element<'a, Message>,
-    simulate_touch: bool,
     software_renderer: &'a Cell<bool>,
 }
 
@@ -172,11 +169,7 @@ impl<Message> Widget<Message, Theme, Renderer> for SingleContact<'_, Message> {
         viewport: &Rectangle,
     ) -> event::Status {
         let contact = tree.state.downcast_mut::<Option<Contact>>();
-        let event = if self.simulate_touch {
-            mouse_as_touch(event, cursor, *contact)
-        } else {
-            event
-        };
+        let event = mouse_as_touch(event, cursor, *contact);
         let mut dispatch = |event, cursor| {
             self.controls.as_widget_mut().on_event(
                 &mut tree.children[0],

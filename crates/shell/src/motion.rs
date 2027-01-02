@@ -25,7 +25,6 @@ impl Motion {
 }
 
 pub struct AmbientFrame {
-    pub tag_opacity: f32,
     pub travel: f32,
     pub grayscale: f32,
     pub dim: f32,
@@ -41,7 +40,6 @@ impl AmbientFrame {
             t * t * (3.0 - 2.0 * t)
         };
         Self {
-            tag_opacity: 1.0 - ease(0.0, 0.15),
             travel: ease(0.0, 0.62),
             grayscale: ease(0.58, 0.9),
             dim: ease(0.9, Self::DURATION.as_secs_f32()),
@@ -79,7 +77,7 @@ impl Tween {
         self.to
     }
 
-    fn running(&self, now: Instant) -> bool {
+    pub(crate) fn running(&self, now: Instant) -> bool {
         self.span
             .is_some_and(|(start, duration)| now.saturating_duration_since(start) < duration)
     }

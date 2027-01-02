@@ -3,6 +3,10 @@ mod sensors;
 mod telemetry;
 mod view;
 
+use crate::{
+    navigation::{Action, Screen},
+    scroll::pages::{Position, Swipe},
+};
 use battery::Battery;
 use std::time::{Duration, Instant};
 use telemetry::{Device, Pacing, Telemetry};
@@ -25,6 +29,7 @@ pub enum Overlay {
 #[derive(Default)]
 pub struct Performance {
     overlay: Overlay,
+    position: Position,
     game: Option<Game>,
     telemetry: Telemetry,
     pacing: Option<Pacing>,
@@ -42,7 +47,37 @@ struct Game {
 
 impl Performance {
     pub fn select(&mut self, overlay: Overlay) {
+        self.position = Position::default();
         self.overlay = overlay;
+    }
+
+    fn page(&self) -> usize {
+        usize::from(self.overlay == Overlay::System)
+    }
+
+    pub fn animating(&self, now: Instant) -> bool {
+        self.position.animate(now)
+    }
+
+    pub fn swipe(&mut self, swipe: Swipe) -> Option<Action> {
+        let detail = matches!(self.overlay, Overlay::Cores | Overlay::System);
+        match swipe {
+            Swipe::Down => return Some(Action::Select(Screen::Apps)),
+            Swipe::Back => return Some(Action::Close),
+            Swipe::Tap(_) if self.overlay == Overlay::Off => return Some(Action::Close),
+            Swipe::Move(page) if detail => self.position.follow(page),
+            Swipe::Snap(page) if detail => {
+                self.position.settle(self.page(), page);
+                self.overlay = if page == 1 {
+                    Overlay::System
+                } else {
+                    Overlay::Cores
+                };
+            }
+            Swipe::Cancel => self.position.settle(self.page(), self.page()),
+            _ => {}
+        }
+        None
     }
 
     /// Binds frame telemetry to the active game.
@@ -75,6 +110,7 @@ impl Performance {
 
     pub fn poll(&mut self, now: Instant, active: bool) {
         if !active || self.overlay == Overlay::Off {
+            self.position = Position::default();
             self.clear_samples();
             return;
         }

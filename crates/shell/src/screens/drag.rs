@@ -435,7 +435,7 @@ pub(super) fn solid_gradient() -> Background {
 }
 
 #[test]
-fn swiping_a_list_over_a_slider_does_not_edit_it() {
+fn slider_previews_horizontal_drags_and_leaves_vertical_drags_to_the_list() {
     use iced::touch::Event::{FingerLifted, FingerMoved, FingerPressed};
     use iced::widget::{column, Space};
 
@@ -444,7 +444,7 @@ fn swiping_a_list_over_a_slider_does_not_edit_it() {
         iced::Pixels(16.0),
     ));
     let view = Rectangle::new(Point::ORIGIN, Size::new(200.0, 100.0));
-    let swipe = |end| {
+    let swipe = |positions: &[Point], lift: bool| {
         let slider = Rail {
             value: 0,
             low: 0,
@@ -464,14 +464,18 @@ fn swiping_a_list_over_a_slider_does_not_edit_it() {
         );
         let mut messages = Vec::new();
         let id = touch::Finger(1);
-        for event in [
-            FingerPressed {
-                id,
-                position: Point::new(100.0, 30.0),
-            },
-            FingerMoved { id, position: end },
-            FingerLifted { id, position: end },
-        ] {
+        let press = FingerPressed {
+            id,
+            position: Point::new(100.0, 30.0),
+        };
+        let moves = positions
+            .iter()
+            .map(|&position| FingerMoved { id, position });
+        let release = lift.then(|| FingerLifted {
+            id,
+            position: *positions.last().unwrap(),
+        });
+        for event in std::iter::once(press).chain(moves).chain(release) {
             list.on_event(
                 &mut tree,
                 Event::Touch(event),
@@ -485,10 +489,14 @@ fn swiping_a_list_over_a_slider_does_not_edit_it() {
         }
         messages
     };
-    assert!(swipe(Point::new(102.0, 5.0)).is_empty());
+    assert!(swipe(&[Point::new(102.0, 5.0)], true).is_empty());
+    assert!(matches!(
+        swipe(&[Point::new(130.0, 30.0), Point::new(165.0, 30.0)], false).as_slice(),
+        [Message::Control(Action::PercentEdit(first)), Message::Control(Action::PercentEdit(second))] if first < second
+    ));
     for end in [Point::new(100.0, 30.0), Point::new(165.0, 32.0)] {
         assert!(matches!(
-            swipe(end).as_slice(),
+            swipe(&[end], true).as_slice(),
             [
                 Message::Control(Action::PercentEdit(_)),
                 Message::Control(Action::PercentCommit)

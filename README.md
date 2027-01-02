@@ -129,7 +129,7 @@ Open **Controls > Apps** for compatible entries from the Plasma menu. The picker
 
 Gamescope reserves a strip for Home and Overview. Apps use the rest of the bottom panel, so the controls cannot cover app content. Armada View does not launch apps on the main display or fall back to an unmanaged window. Only direct Wayland launches are supported.
 
-Tap the circle in an app to return to game artwork. Tap a running app's icon in the right-edge dock to resume it. Tap the square in an app to open **Overview**, where the arrows browse running apps and a tap on a preview resumes the selected app. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
+Tap the square to return to game artwork or the three lines to open **Overview**. Swipe horizontally or scroll to center a running app, then tap its preview to resume it. You can also resume an app from the right-edge dock. **Close all** and the card's × send normal window close requests. If an app asks to save or confirm, respond in that app. Its dock entry stays until the window closes.
 
 **Settings** has six groups. In an unlocked Game Mode session the [Armada Control companion](integration/armada-control/README.md) lets you edit power profiles, fan curves, lighting, controller emulation, display brightness, and supported system settings. Editing a power profile leaves the active one selected. Local ambient settings and bottom display information work without the companion.
 

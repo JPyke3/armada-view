@@ -1,12 +1,12 @@
 mod chart;
-mod gesture;
 
 use super::telemetry::{GpuMemory, Pacing};
 use super::{Overlay, Performance};
-use crate::{navigation::Action, Message};
+use crate::{motion, navigation::Action, scroll::pages::Pages, Message};
 use iced::alignment::{Horizontal, Vertical};
-use iced::widget::{button, column, container, row, stack, text, Canvas, Space};
-use iced::{border, color, font, Color, Element, Fill, FillPortion, Font, Length, Size};
+use iced::widget::{button, column, container, row, stack, text, Space};
+use iced::{border, color, font, Color, Element, Fill, FillPortion, Font, Length, Size, Vector};
+use std::time::Instant;
 
 const FIELD: Color = color!(0x0d141c);
 const PANEL: Color = color!(0x20252c);
@@ -26,14 +26,66 @@ impl Performance {
         let u = (size.width / 376.0).min(size.height / 327.0);
         let overlay = self.overlay;
         let s = Layout { u, overlay };
+        let pad = 11.0 * u;
+        let compact = overlay == Overlay::Cores;
+        let detail = matches!(overlay, Overlay::Cores | Overlay::System);
+        let stride = (size.width - 2.0 * pad).max(1.0);
+        let position = self.position.at(self.page(), Instant::now());
+        let body = if detail && position > 0.0 && position < 1.0 {
+            stack![
+                motion::slide(
+                    self.body(Overlay::Cores, u),
+                    Vector::new(-position * stride, 0.0)
+                ),
+                motion::slide(
+                    self.body(Overlay::System, u),
+                    Vector::new((1.0 - position) * stride, 0.0)
+                ),
+            ]
+            .into()
+        } else {
+            let visible = if detail {
+                if position >= 1.0 {
+                    Overlay::System
+                } else {
+                    Overlay::Cores
+                }
+            } else {
+                overlay
+            };
+            self.body(visible, u)
+        };
+        let surface = Pages {
+            position,
+            count: if detail { 2 } else { 1 },
+            stride,
+        }
+        .surface(body, Message::PerformanceSwipe);
+        let mut page = column![
+            s.selector()
+                .height(if compact { 39.0 * u } else { 44.0 * u }),
+            surface
+        ]
+        .spacing(pad)
+        .align_x(Horizontal::Center);
+        if detail {
+            page = page.push(s.pager());
+        }
+        container(page)
+            .padding(pad)
+            .width(Fill)
+            .height(Fill)
+            .style(|_| container::background(FIELD))
+            .into()
+    }
+
+    fn body(&self, overlay: Overlay, u: f32) -> Tile<'_> {
+        let s = Layout { u, overlay };
         let gap = if overlay == Overlay::Summary {
             11.0
         } else {
             5.5
         } * u;
-        let pad = 11.0 * u;
-        let compact = overlay == Overlay::Cores;
-        let detail = matches!(overlay, Overlay::Cores | Overlay::System);
         let pacing = self.pacing.as_ref();
         let fps = || pacing.and_then(|p| p.fps).map(|v| format!("{v:.0}"));
         let cpu = self.device.cpu;
@@ -53,7 +105,7 @@ impl Performance {
                 GpuMemory::Used(n) => gib(n),
             })
         };
-        let body: Tile<'_> = match overlay {
+        match overlay {
             Overlay::Off => Space::new(Fill, Fill).into(),
             Overlay::Fps => s.tile("FPS", fps()),
             Overlay::Summary => column![
@@ -174,31 +226,7 @@ impl Performance {
             ]
             .spacing(gap)
             .into(),
-        };
-        let surface = stack![
-            body,
-            Canvas::new(gesture::Swipe(overlay))
-                .width(Fill)
-                .height(Fill)
-        ]
-        .width(Fill)
-        .height(Fill);
-        let mut page = column![
-            s.selector()
-                .height(if compact { 39.0 * u } else { 44.0 * u }),
-            surface
-        ]
-        .spacing(pad)
-        .align_x(Horizontal::Center);
-        if detail {
-            page = page.push(s.pager());
         }
-        container(page)
-            .padding(pad)
-            .width(Fill)
-            .height(Fill)
-            .style(|_| container::background(FIELD))
-            .into()
     }
 }
 

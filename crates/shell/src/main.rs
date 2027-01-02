@@ -104,7 +104,7 @@ fn main() -> iced::Result {
         .decorations(windowed)
         .resizable(false)
         .subscription(Shell::subscription)
-        .run_with(move || Shell::boot(window_size, windowed, session_connection))
+        .run_with(move || Shell::boot(window_size, session_connection))
 }
 
 fn session_host() -> Result<
@@ -143,11 +143,11 @@ struct Shell {
     apps: apps::Apps,
     sessions: Result<session::Sessions, apps::launch::Failure>,
     session_frame: session::Frame,
+    overview_position: scroll::pages::Position,
     control: screens::SettingsUi,
     performance: Performance,
     status: status::Status,
     window_size: iced::Size,
-    windowed: bool,
     paths: Paths,
     library_poll: Option<Instant>,
     library_pending: bool,
@@ -181,7 +181,6 @@ struct LibraryFrame {
 impl Shell {
     fn boot(
         window_size: iced::Size,
-        windowed: bool,
         sessions: Result<(session_host::Connection, (u32, u32)), apps::launch::Failure>,
     ) -> (Self, Task<Message>) {
         let settings_path = Settings::path();
@@ -193,6 +192,7 @@ impl Shell {
             }
             _ => (Settings::from_env(), None),
         };
+        let (send, events) = iced::futures::channel::mpsc::unbounded();
         let mut shell = Self {
             host: Host::Unknown,
             power: None,
@@ -209,17 +209,17 @@ impl Shell {
             software_renderer: Cell::default(),
             apps: apps::Apps::default(),
             sessions: sessions.and_then(|(wm, pixels)| {
-                session::Sessions::start(wm, pixels, window_size).map_err(|err| {
+                session::Sessions::start(wm, pixels, window_size, send).map_err(|err| {
                     eprintln!("armada-view: setting up app navigation: {err}");
                     apps::launch::Failure::NoSessions
                 })
             }),
             session_frame: session::Frame::default(),
+            overview_position: Default::default(),
             control: screens::SettingsUi::default(),
             performance: Performance::default(),
             status: status::Status::default(),
             window_size,
-            windowed,
             paths: Paths::from_env(),
             library_poll: None,
             library_pending: false,
@@ -227,7 +227,11 @@ impl Shell {
             last_error: None,
         };
         shell.refresh();
-        let tasks = Task::batch([apps::Apps::load(), shell.poll_library()]);
+        let tasks = Task::batch([
+            apps::Apps::load(),
+            shell.poll_library(),
+            Task::run(events, Message::Session),
+        ]);
         (shell, tasks)
     }
 
@@ -252,14 +256,13 @@ impl Shell {
         match message {
             Message::Poll => {
                 state.refresh();
-                let sessions = state.sync_sessions();
                 let library = state.poll_library();
                 return if visible(&state.host) == VisiblePhase::Presenting
                     && state.navigation.screen() == Screen::Settings
                 {
-                    Task::batch([sessions, library, state.control.poll()])
+                    Task::batch([library, state.control.poll()])
                 } else {
-                    Task::batch([sessions, library])
+                    library
                 };
             }
             Message::Focus(focus) => {
@@ -295,6 +298,22 @@ impl Shell {
             Message::WindowOpened(id) => {
                 return iced::window::change_mode(id, iced::window::Mode::Fullscreen);
             }
+            Message::Session(event) => return state.session_event(event),
+            Message::SessionDrawn(now) => {
+                if let Some(pending) = state.session_frame.pending.filter(|&at| at <= now) {
+                    state.session_frame.pending = None;
+                    if let Ok(sessions) = &state.sessions {
+                        sessions.drawn(pending);
+                    }
+                }
+            }
+            Message::OverviewSwipe(swipe) => {
+                if let Some(action) = state.overview_swipe(swipe) {
+                    if let Ok(sessions) = &state.sessions {
+                        sessions.action(action);
+                    }
+                }
+            }
             Message::SessionUi(action) => {
                 if let Ok(sessions) = &state.sessions {
                     sessions.action(action);
@@ -306,6 +325,13 @@ impl Shell {
                 let task = state.control.update(action);
                 state.animate_settings_page(previous);
                 return task;
+            }
+            Message::PerformanceSwipe(swipe)
+                if state.navigation.screen() == Screen::Performance =>
+            {
+                if let Some(action) = state.performance.swipe(swipe) {
+                    state.navigate(action);
+                }
             }
             Message::Performance(overlay) if state.navigation.screen() == Screen::Performance => {
                 state.performance.select(overlay);
@@ -336,29 +362,66 @@ impl Shell {
         Task::none()
     }
 
-    fn sync_sessions(&mut self) -> Task<Message> {
-        let Ok(sessions) = &self.sessions else {
-            return Task::none();
+    fn overview_index(&self, selected: u64) -> usize {
+        self.session_frame
+            .apps
+            .iter()
+            .position(|app| app.id == selected)
+            .unwrap_or(0)
+    }
+
+    fn overview_swipe(&mut self, swipe: scroll::pages::Swipe) -> Option<session_ui::Action> {
+        use scroll::pages::Swipe;
+        let session::Mode::Overview(selected) = self.session_frame.mode else {
+            return None;
         };
-        for event in sessions.events() {
-            match event {
-                session::Event::Disconnected => return iced::exit(),
-                session::Event::Frame(frame) => {
-                    if frame.mode != self.session_frame.mode {
-                        self.idle.interact(Instant::now());
-                    }
-                    self.session_frame = frame;
+        let index = self.overview_index(selected);
+        match swipe {
+            Swipe::Move(page) => self.overview_position.follow(page),
+            Swipe::Cancel => self.overview_position.settle(index, index),
+            Swipe::Snap(page) => {
+                let selected = self.session_frame.apps.get(page)?.id;
+                self.overview_position.settle(index, page);
+                self.session_frame.mode = session::Mode::Overview(selected);
+                return Some(session_ui::Action::Select(selected));
+            }
+            Swipe::Tap(point) => {
+                return session_ui::tap(
+                    self.layout_size(),
+                    &self.session_frame.apps,
+                    self.overview_position.at(index, Instant::now()),
+                    point,
+                )
+            }
+            Swipe::Back => return Some(session_ui::Action::ToggleOverview),
+            Swipe::Down => {}
+        }
+        None
+    }
+
+    fn session_event(&mut self, event: session::Event) -> Task<Message> {
+        match event {
+            session::Event::Disconnected => return iced::exit(),
+            session::Event::Frame(frame) => {
+                if frame.mode != self.session_frame.mode {
+                    self.idle.interact(Instant::now());
                 }
-                session::Event::LaunchStatus(id, result) => {
-                    let _ = self
-                        .apps
-                        .update(apps::Action::LaunchStatus(id, result), |_| {
-                            Err(apps::launch::Failure::Launcher)
-                        });
-                    if result.is_ok() {
-                        self.navigation.update(Action::Close);
-                        self.motion = Motion::default();
-                    }
+                if self.session_frame.mode != frame.mode
+                    || self.session_frame.apps.len() != frame.apps.len()
+                {
+                    self.overview_position = Default::default();
+                }
+                self.session_frame = frame;
+            }
+            session::Event::LaunchStatus(id, result) => {
+                let _ = self
+                    .apps
+                    .update(apps::Action::LaunchStatus(id, result), |_| {
+                        Err(apps::launch::Failure::Launcher)
+                    });
+                if result.is_ok() {
+                    self.navigation.update(Action::Close);
+                    self.motion = Motion::default();
                 }
             }
         }
@@ -467,10 +530,17 @@ impl Shell {
         };
         let now = Instant::now();
         let size = state.layout_size();
-        let controls =
-            |page| navigation::single_contact(page, state.windowed, &state.software_renderer);
+        let controls = |page| navigation::single_contact(page, &state.software_renderer);
         if let session::Mode::Overview(selected) = state.session_frame.mode {
-            return controls(session_ui::overview(state.session_cards(), selected, size));
+            let position = state
+                .overview_position
+                .at(state.overview_index(selected), now);
+            return controls(session_ui::overview(
+                &state.session_frame.apps,
+                &state.apps,
+                position,
+                size,
+            ));
         }
         let animate = !state.software_renderer.get();
         if let Some(start) = state.idle.ambient_since() {
@@ -563,12 +633,10 @@ impl Shell {
         });
         let mut scene = stack![].width(Fill).height(Fill);
         if dim < 1.0 {
-            let tag_opacity = frame.map_or(1.0, |frame| frame.tag_opacity);
             scene = scene.push(self.game_art(
                 hero.map(|handle| Hero { handle, visible }),
                 initial_logo,
                 scale,
-                tag_opacity,
             ));
             if frame.is_some() {
                 scene = scene.push(self.status.view(size));
@@ -614,7 +682,6 @@ impl Shell {
         hero: Option<Hero<'a>>,
         logo: Option<Size>,
         scale: f32,
-        tag_opacity: f32,
     ) -> Element<'a, Message> {
         match &self.artwork {
             ArtworkScreen::NoGame => container(
@@ -640,32 +707,15 @@ impl Shell {
             )
             .style(field_style)
             .into(),
-            ArtworkScreen::MissingArt { id, name } => artwork_message(
-                caption(id, name),
-                logo.is_some(),
-                true,
-                self.running_game.is_some(),
-                tag_opacity,
-            ),
+            ArtworkScreen::MissingArt { id, name } => {
+                artwork_message(caption(id, name), logo.is_some(), true)
+            }
             ArtworkScreen::Shown { id, name } => {
                 let label = caption(id, name);
                 if let Some(handle) = hero {
-                    hero_art(
-                        handle,
-                        label,
-                        logo,
-                        scale,
-                        self.running_game.is_some(),
-                        tag_opacity,
-                    )
+                    hero_art(handle, label, logo, scale)
                 } else {
-                    artwork_message(
-                        label,
-                        logo.is_some(),
-                        false,
-                        self.running_game.is_some(),
-                        tag_opacity,
-                    )
+                    artwork_message(label, logo.is_some(), false)
                 }
             }
         }
@@ -677,12 +727,14 @@ impl Shell {
             .idle
             .ambient_since()
             .is_some_and(|start| now.saturating_duration_since(start) < AmbientFrame::DURATION);
-        let animate =
-            if !state.software_renderer.get() && (state.motion.active(now) || ambient_animating) {
-                iced::window::frames().map(|_| Message::Animate)
-            } else {
-                Subscription::none()
-            };
+        let animate = if state.overview_position.animate(now)
+            || state.performance.animating(now)
+            || (!state.software_renderer.get() && (state.motion.active(now) || ambient_animating))
+        {
+            iced::window::frames().map(|_| Message::Animate)
+        } else {
+            Subscription::none()
+        };
         let fullscreen = if matches!(state.sessions, Err(apps::launch::Failure::NoBottom)) {
             Subscription::none()
         } else {
@@ -693,7 +745,13 @@ impl Shell {
         } else {
             Subscription::none()
         };
+        let handoff = if state.session_frame.pending.is_some() {
+            iced::window::frames().map(Message::SessionDrawn)
+        } else {
+            Subscription::none()
+        };
         Subscription::batch([
+            handoff,
             focus,
             animate,
             fullscreen,
@@ -879,9 +937,13 @@ enum Message {
     PreviewAmbient,
     WindowOpened(iced::window::Id),
     Apps(apps::Action),
+    Session(session::Event),
+    SessionDrawn(Instant),
+    OverviewSwipe(scroll::pages::Swipe),
     SessionUi(session_ui::Action),
     Control(screens::Action),
     Performance(performance::Overlay),
+    PerformanceSwipe(scroll::pages::Swipe),
 }
 
 fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
@@ -891,27 +953,10 @@ fn quiet<'a>(label: &'a str) -> Element<'a, Message> {
         .into()
 }
 
-fn now_playing(scale: f32, opacity: f32) -> iced::widget::Text<'static> {
-    text("N O W   P L A Y I N G")
-        .size(24.0 * scale)
-        .font(style::SEMIBOLD)
-        .color(Color {
-            a: opacity,
-            ..style::INK
-        })
-}
-
-fn artwork_message<'a>(
-    label: String,
-    has_logo: bool,
-    missing: bool,
-    playing: bool,
-    opacity: f32,
-) -> Element<'a, Message> {
+fn artwork_message<'a>(label: String, has_logo: bool, missing: bool) -> Element<'a, Message> {
     let body = column![]
         .spacing(12)
         .align_x(Horizontal::Center)
-        .push_maybe(playing.then(|| now_playing(1.0, opacity)))
         .push(text(label).size(40).center().color(Color::WHITE))
         .push_maybe(missing.then(|| text("Artwork unavailable").size(24).color(secondary_ink())));
     let field = container(body).center(Fill).style(field_style);
@@ -941,8 +986,6 @@ fn hero_art<'a>(
     label: String,
     logo: Option<Size>,
     scale: f32,
-    playing: bool,
-    tag_opacity: f32,
 ) -> Element<'a, Message> {
     let title: Element<'_, Message> = match logo {
         Some(size) => Space::with_height(size.height).into(),
@@ -952,14 +995,7 @@ fn hero_art<'a>(
             .color(style::INK)
             .into(),
     };
-    let caption = if playing {
-        column![now_playing(scale, tag_opacity), title,]
-            .spacing(28.0 * scale)
-            .into()
-    } else {
-        title
-    };
-    let caption = container(caption)
+    let caption = container(title)
         .width(Fill)
         .height(Fill)
         .padding(hero_padding(scale))

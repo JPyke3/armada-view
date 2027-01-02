@@ -1,14 +1,15 @@
 use crate::icons::{self, Icon};
+use crate::scroll::pages::Pages;
 use crate::style::{
     FIELD as OVERVIEW_BG, GAME_CONTROLS, INK, MUTED, OUTLINE, PANEL as TITLE_BAR, SELECTED as CHIP,
     SHEET,
 };
-use crate::{motion, navigation, scroll, Message};
+use crate::{motion, navigation, scroll, session_bar, Message};
 use iced::widget::text::Wrapping;
 use iced::widget::{
     button, column, container, image, row, stack, text, tooltip, Button, Column, Space,
 };
-use iced::{border, Color, ContentFit, Element, Fill, Padding, Size, Vector};
+use iced::{border, Color, ContentFit, Element, Fill, Padding, Point, Rectangle, Size, Vector};
 
 pub(super) type SessionId = u64;
 
@@ -21,7 +22,7 @@ pub(super) struct Card<'a> {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Action {
-    Browse(i32),
+    Select(SessionId),
     Resume(SessionId),
     Close(SessionId),
     CloseAll,
@@ -29,95 +30,111 @@ pub(super) enum Action {
     ToggleOverview,
 }
 
-const CARD_WIDTH: f32 = 476.0;
+const CARD_WIDTH: f32 = 430.0;
 const CARD_HEIGHT: f32 = 372.0;
 const DOCK_TARGET: f32 = 64.0;
 
+struct Placement {
+    index: usize,
+    bounds: Rectangle,
+    scale: f32,
+}
+
+fn placements(size: Size, count: usize, position: f32) -> Vec<Placement> {
+    let u = 2.0 * navigation::scale(size);
+    let width = CARD_WIDTH * u;
+    let height = size.height - (70.0 + session_bar::HEIGHT / 2.0) * u;
+    let center = position.round() as usize;
+    let mut cards = Vec::new();
+    for index in center.saturating_sub(3)..(center + 4).min(count) {
+        let delta = index as f32 - position;
+        let depth = delta.abs();
+        let x =
+            depth.min(0.5) + 0.22 * (depth - 0.5).clamp(0.0, 0.5) + 0.12 * (depth - 1.0).max(0.0);
+        let scale = u * (1.0 - 0.10 * depth.min(3.0));
+        let extent = Size::new(CARD_WIDTH * scale, CARD_HEIGHT * scale);
+        let origin = Point::new(
+            (size.width - extent.width) / 2.0 + delta.signum() * x * width,
+            (height - extent.height) / 2.0,
+        );
+        cards.push(Placement {
+            index,
+            bounds: Rectangle::new(origin, extent),
+            scale,
+        });
+    }
+    cards.sort_by(|a, b| b.scale.total_cmp(&a.scale));
+    cards
+}
+
+pub(super) fn tap(
+    size: Size,
+    apps: &[crate::session::App],
+    position: f32,
+    point: Point,
+) -> Option<Action> {
+    let card = placements(size, apps.len(), position)
+        .into_iter()
+        .find(|card| card.bounds.contains(point))?;
+    let id = apps[card.index].id;
+    let close = card.index == position.round() as usize
+        && point.x >= card.bounds.x + card.bounds.width - 55.0 * card.scale
+        && point.y < card.bounds.y + 56.0 * card.scale;
+    Some(if close {
+        Action::Close(id)
+    } else {
+        Action::Resume(id)
+    })
+}
+
 pub(super) fn overview<'a>(
-    cards: Vec<Card<'a>>,
-    selected: SessionId,
+    apps: &'a [crate::session::App],
+    catalog: &'a crate::apps::Apps,
+    position: f32,
     size: Size,
 ) -> Element<'a, Message> {
     let u = 2.0 * navigation::scale(size);
-    let selected = cards
-        .iter()
-        .position(|card| card.id == selected)
-        .unwrap_or(0);
-    let mut cards = cards.into_iter().skip(selected.saturating_sub(1));
-    let previous = if selected > 0 { cards.next() } else { None };
-    let current = cards.next();
-    let next = cards.next();
-    let has_cards = current.is_some();
-    let current = match current {
-        Some(card) => session_card(card, true, u),
-        None => text("No running apps").size(20.0 * u).color(MUTED).into(),
-    };
-    let mut carousel = stack![container(current).center(Fill)];
-    for (neighbor, direction) in [(previous, -1), (next, 1)] {
-        if let Some(card) = neighbor {
-            carousel = carousel.push(motion::slide(
-                container(session_card(card, false, u)).center(Fill),
-                Vector::new(direction as f32 * (CARD_WIDTH + 20.0) * u, 0.0),
-            ));
-            let left = direction < 0;
-            let arrow = push(
-                icons::icon(if left { Icon::Left } else { Icon::Right }, INK, 32.0 * u),
-                Action::Browse(direction),
-                Some(CHIP),
-                16.0 * u,
-            )
-            .width(60.0 * u)
-            .height(58.0 * u);
-            let arrow = hint(arrow, if left { "Previous app" } else { "Next app" }, u);
-            let inset = ((size.width - 620.0 * u) / 2.0).max(0.0) + 6.0 * u;
-            carousel = carousel.push(if left {
-                container(arrow)
-                    .align_left(Fill)
-                    .center_y(Fill)
-                    .padding(Padding::ZERO.left(inset))
-            } else {
-                container(arrow)
-                    .align_right(Fill)
-                    .center_y(Fill)
-                    .padding(Padding::ZERO.right(inset))
-            });
-        }
+    let count = apps.len();
+    let mut carousel = stack![].width(Fill).height(Fill);
+    for placement in placements(size, count, position).into_iter().rev() {
+        let i = placement.index;
+        let card = catalog.session_card(&apps[i]);
+        let offset = Vector::new(placement.bounds.x, placement.bounds.y);
+        carousel = carousel.push(motion::slide(
+            container(session_card(
+                card,
+                i == position.round() as usize,
+                placement.scale,
+            ))
+            .width(Fill)
+            .height(Fill),
+            offset,
+        ));
     }
-
-    let close_all: Element<'a, Message> = if has_cards {
-        push(
-            text("Close all").size(16.0 * u),
-            Action::CloseAll,
-            Some(CHIP),
-            22.0 * u,
-        )
-        .width(124.0 * u)
-        .height(44.0 * u)
-        .into()
-    } else {
-        Space::new(0, 0).into()
-    };
+    let carousel = Pages {
+        position,
+        count,
+        stride: CARD_WIDTH * u,
+    }
+    .surface(carousel, Message::OverviewSwipe);
+    let close_all = push(
+        text("Close all").size(16.0 * u),
+        Action::CloseAll,
+        Some(CHIP),
+        22.0 * u,
+    )
+    .width(124.0 * u)
+    .height(44.0 * u);
     let footer = row![
-        hint(
-            nav_button(Icon::Overview, Action::ToggleOverview, u),
-            "Overview",
-            u
-        ),
-        hint(nav_button(Icon::Home, Action::Home, u), "Home", u),
+        nav_button(Icon::Overview, Action::ToggleOverview, u),
+        nav_button(Icon::Home, Action::Home, u),
     ];
     container(column![
-        container(carousel.width(Fill).height(CARD_HEIGHT * u))
-            .align_bottom(Fill)
-            .width(Fill),
-        container(close_all)
-            .center(Fill)
-            .height(70.0 * u)
-            .padding(Padding::ZERO.top(8.0 * u)),
-        container(footer)
+        carousel,
+        container(close_all).center(Fill).height(70.0 * u),
+        container(container(footer).style(|_| container::Style::from(iced::color!(0x070707))))
             .align_right(Fill)
-            .height(52.0 * u)
-            .padding(Padding::ZERO.right(16.0 * u))
-            .style(|_| container::Style::from(SHEET)),
+            .style(|_| container::Style::from(Color::BLACK)),
     ])
     .width(Fill)
     .height(Fill)
@@ -170,7 +187,7 @@ pub(super) fn dock<'a>(cards: Vec<Card<'a>>, size: Size) -> Element<'a, Message>
 
 fn session_card<'a>(card: Card<'a>, active: bool, u: f32) -> Element<'a, Message> {
     let Card {
-        id,
+        id: _,
         label,
         icon,
         preview,
@@ -207,18 +224,13 @@ fn session_card<'a>(card: Card<'a>, active: bool, u: f32) -> Element<'a, Message
             .clip(true),
     );
     if active {
-        title = title.push(hint(
-            push(
-                icons::icon(Icon::Close, MUTED, 24.0 * u),
-                Action::Close(id),
-                None,
-                12.0 * u,
-            )
-            .width(54.0 * u)
-            .height(Fill),
-            "Close app",
-            u,
-        ));
+        title = title.push(
+            container(icons::icon(Icon::Close, MUTED, 24.0 * u))
+                .width(54.0 * u)
+                .height(Fill)
+                .align_x(iced::Center)
+                .align_y(iced::Center),
+        );
     }
     let header = container(title)
         .center_y(55.0 * u)
@@ -227,15 +239,7 @@ fn session_card<'a>(card: Card<'a>, active: bool, u: f32) -> Element<'a, Message
             container::Style::from(TITLE_BAR).border(border::rounded(border::top(19.0 * u)))
         });
     let preview = container(preview).center(Fill).padding(8.0 * u);
-    let body: Element<'a, Message> = if active {
-        push(preview, Action::Resume(id), None, 19.0 * u)
-            .width(Fill)
-            .height(Fill)
-            .into()
-    } else {
-        preview.into()
-    };
-    container(column![header, body])
+    container(column![header, preview])
         .width(CARD_WIDTH * u)
         .height(CARD_HEIGHT * u)
         .padding(u)
@@ -250,13 +254,14 @@ fn icon_box<'a>(icon: Element<'a, Message>, extent: f32) -> Element<'a, Message>
 }
 
 fn nav_button<'a>(symbol: Icon, action: Action, u: f32) -> Button<'a, Message> {
-    push(icons::icon(symbol, INK, 24.0 * u), action, None, 14.0 * u)
-        .width(80.0 * u)
-        .height(52.0 * u)
-}
-
-fn hint<'a>(control: Button<'a, Message>, label: &'static str, u: f32) -> Element<'a, Message> {
-    tooltip(control, text(label).size(16.0 * u), tooltip::Position::Top).into()
+    push(
+        icons::icon(symbol, INK, session_bar::ICON_SIZE * u / 2.0),
+        action,
+        None,
+        14.0 * u,
+    )
+    .width(session_bar::TARGET_WIDTH * u / 2.0)
+    .height(session_bar::HEIGHT * u / 2.0)
 }
 
 fn push<'a>(
@@ -271,7 +276,7 @@ fn push<'a>(
         .style(move |_, status| {
             let background = match status {
                 button::Status::Pressed => Some(Color { a: 0.28, ..MUTED }),
-                button::Status::Hovered => Some(Color { a: 0.16, ..MUTED }),
+                button::Status::Hovered if background.is_some() => Some(Color { a: 0.16, ..MUTED }),
                 _ => background,
             };
             button::Style {
@@ -281,4 +286,28 @@ fn push<'a>(
                 ..button::Style::default()
             }
         })
+}
+
+#[test]
+fn taps_target_the_front_card_or_the_visible_part_of_its_neighbour() {
+    let apps = [10, 20, 30].map(|id| crate::session::App {
+        id,
+        desktop_id: String::new(),
+        label: String::new(),
+        preview: None,
+    });
+    for size in [
+        Size::new(1240.0, 1080.0),
+        Size::new(960.0, 720.0),
+        Size::new(1280.0, 800.0),
+    ] {
+        let center = Point::new(size.width / 2.0, size.height * 0.4);
+        let u = 2.0 * navigation::scale(size);
+        let hit = |dx, dy| tap(size, &apps, 1.0, center + Vector::new(dx * u, dy * u));
+        assert!(matches!(hit(0.0, 0.0), Some(Action::Resume(20))));
+        assert!(matches!(hit(-150.0, 0.0), Some(Action::Resume(20))));
+        assert!(matches!(hit(-240.0, 0.0), Some(Action::Resume(10))));
+        assert!(matches!(hit(240.0, 0.0), Some(Action::Resume(30))));
+        assert!(matches!(hit(186.0, -163.0), Some(Action::Close(20))));
+    }
 }

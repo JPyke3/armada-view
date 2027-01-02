@@ -174,6 +174,10 @@ fn run(
     Ok(())
 }
 
+pub(super) const TARGET_WIDTH: f32 = 160.0;
+pub(super) const HEIGHT: f32 = 104.0;
+pub(super) const ICON_SIZE: f32 = 48.0;
+
 struct Geometry {
     target_width: i32,
     height: i32,
@@ -194,8 +198,8 @@ impl Geometry {
             height as f32,
         )));
         Ok(Self {
-            target_width: (160.0 * scale).round().max(1.0) as i32,
-            height: (104.0 * scale).round().max(1.0) as i32,
+            target_width: (f64::from(TARGET_WIDTH) * scale).round().max(1.0) as i32,
+            height: (f64::from(HEIGHT) * scale).round().max(1.0) as i32,
         })
     }
 
@@ -225,7 +229,7 @@ impl Geometry {
             tiny_skia::PixmapMut::from_bytes(canvas, self.width() as u32, self.height as u32)
                 .unwrap();
         bar.fill(tiny_skia::Color::from_rgba8(18, 18, 18, 102));
-        let side = self.target_width as f32 * 48.0 / 160.0;
+        let side = self.target_width as f32 * ICON_SIZE / TARGET_WIDTH;
         for (index, icon) in [Icon::Overview, Icon::Home].into_iter().enumerate() {
             let svg = icon.svg(crate::style::INK);
             let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();

@@ -1,3 +1,5 @@
+pub(crate) mod pages;
+
 use crate::style::OUTLINE;
 use iced::advanced::widget::{operation, tree, Id, Operation, Tree};
 use iced::advanced::{layout, mouse, overlay, renderer, Clipboard, Layout, Shell, Widget};
@@ -103,14 +105,22 @@ impl Interaction {
 
 #[derive(Clone, Copy)]
 struct Drag {
-    y: f32,
+    position: f32,
     moved_at: Instant,
     speed: f32,
 }
 
 impl Drag {
-    fn move_to(&mut self, y: f32, now: Instant) -> f32 {
-        let delta = self.y - y;
+    fn new(position: f32, moved_at: Instant) -> Self {
+        Self {
+            position,
+            moved_at,
+            speed: 0.0,
+        }
+    }
+
+    fn move_to(&mut self, position: f32, now: Instant) -> f32 {
+        let delta = self.position - position;
         if delta != 0.0 {
             let elapsed = now.saturating_duration_since(self.moved_at);
             let seconds = elapsed.as_secs_f32().max(1.0 / 120.0);
@@ -120,7 +130,7 @@ impl Drag {
                 self.speed = 0.0;
             }
             self.speed += (sample - self.speed) * weight;
-            self.y = y;
+            self.position = position;
             self.moved_at = now;
         }
         delta
@@ -439,6 +449,7 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
 
             let lifted = matches!(touch, FingerLifted { .. });
             let clipped_cursor = frame.child_cursor(mouse::Cursor::Available(position));
+            let previous = offset.pixels(frame.extent);
             let gesture = match active.gesture {
                 Gesture::Control => {
                     dispatch(event, cursor);
@@ -475,11 +486,7 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                             clipped_cursor,
                         );
                     }
-                    let mut drag = Drag {
-                        y: start.y,
-                        moved_at: pressed_at,
-                        speed: 0.0,
-                    };
+                    let mut drag = Drag::new(start.y, pressed_at);
                     offset.shift(drag.move_to(position.y, now), frame.extent);
                     if lifted {
                         active.gesture
@@ -492,6 +499,9 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
                     Gesture::Scrolling(drag)
                 }
             };
+            if previous != offset.pixels(frame.extent) {
+                shell.request_redraw(window::RedrawRequest::NextFrame);
+            }
             *interaction = if lifted {
                 match gesture {
                     Gesture::Scrolling(drag) => {
@@ -530,6 +540,7 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
         if let Some(delta) = wheel.filter(|_| cursor.is_over(frame.visible)) {
             interaction.stop_glide();
             if status == Ignored && offset.shift(delta, frame.extent) {
+                shell.request_redraw(window::RedrawRequest::NextFrame);
                 return Captured;
             }
         }
@@ -567,6 +578,14 @@ impl<Message, R: renderer::Renderer> Widget<Message, Theme, R> for Scroll<'_, Me
         };
         renderer.with_layer(frame.visible, |renderer| {
             renderer.with_translation(-frame.translation, |renderer| {
+                // iced_tiny_skia 0.13 misses parts of translated text when computing damage.
+                renderer.fill_quad(
+                    renderer::Quad {
+                        bounds: frame.content.bounds(),
+                        ..renderer::Quad::default()
+                    },
+                    iced::Color::TRANSPARENT,
+                );
                 self.content.as_widget().draw(
                     &tree.children[0],
                     renderer,
@@ -834,11 +853,7 @@ mod tests {
     #[test]
     fn pausing_before_release_discards_the_swipe_speed() {
         let now = Instant::now();
-        let mut drag = Drag {
-            y: 80.0,
-            moved_at: now,
-            speed: 0.0,
-        };
+        let mut drag = Drag::new(80.0, now);
         let moved = now + Duration::from_millis(20);
         let offset = Offset::Absolute(drag.move_to(40.0, moved));
         assert!(drag.release(moved).can_continue(offset, 100.0));
